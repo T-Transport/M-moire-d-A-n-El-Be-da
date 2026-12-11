@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -15,7 +15,9 @@ import type { ContributionResultMode, Tombe } from '../types.ts';
 import {
   detectCemeteryLocation,
   formatDistance,
+  haversineMeters,
 } from '../lib/geo.ts';
+import { phoneticMatches } from '../lib/phonetic.ts';
 import { LocationPickerMap } from './LocationPickerMap.tsx';
 import { enqueueOfflineContribution } from '../lib/offlineQueue.ts';
 import { useI18n } from '../lib/i18n.tsx';
@@ -26,7 +28,7 @@ interface ContributeFormProps {
 }
 
 export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) {
-  const { t, formatZone } = useI18n();
+  const { lang, t, formatZone } = useI18n();
   const initialDetected = detectCemeteryLocation(CEMETERY_CENTER[0], CEMETERY_CENTER[1]);
 
   const [nonIdentifiee, setNonIdentifiee] = useState(false);
@@ -51,6 +53,66 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
     tombe: Tombe;
     mode: ContributionResultMode;
   } | null>(null);
+
+  const [nearbyDuplicateWarning, setNearbyDuplicateWarning] = useState<{
+    nom: string;
+    prenom: string;
+    carre: string;
+    distanceMeters: number;
+  } | null>(null);
+
+  // Check for existing graves with same surname within 30 meters
+  useEffect(() => {
+    const cleanNom = nom.trim();
+    if (cleanNom.length < 2 || nonIdentifiee) {
+      setNearbyDuplicateWarning(null);
+      return;
+    }
+
+    let isMounted = true;
+    const controller = new AbortController();
+
+    const checkNearbyDuplicates = async () => {
+      try {
+        const res = await fetch(`/api/tombes?nom=${encodeURIComponent(cleanNom)}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const rows: Tombe[] = data.tombes ?? [];
+
+        let found: { nom: string; prenom: string; carre: string; distanceMeters: number } | null = null;
+        for (const item of rows) {
+          if (item.statut !== 'valide') continue;
+          if (phoneticMatches(cleanNom, item.nom)) {
+            const dist = haversineMeters(latitude, longitude, item.latitude, item.longitude);
+            if (dist <= 30) {
+              found = {
+                nom: item.nom,
+                prenom: item.prenom,
+                carre: item.carre,
+                distanceMeters: Math.round(dist),
+              };
+              break;
+            }
+          }
+        }
+
+        if (isMounted) {
+          setNearbyDuplicateWarning(found);
+        }
+      } catch {
+        // ignore offline network errors during background duplicate check
+      }
+    };
+
+    const timer = window.setTimeout(checkNearbyDuplicates, 350);
+    return () => {
+      isMounted = false;
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [nom, latitude, longitude, nonIdentifiee]);
 
   const detectedZone = useMemo(
     () => detectCemeteryLocation(latitude, longitude),
@@ -205,6 +267,7 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
     setGpsAccuracy(null);
     setCreatedResult(null);
     setSubmitError(null);
+    setNearbyDuplicateWarning(null);
   };
 
   return (
@@ -321,6 +384,23 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
                       />
                     </div>
                   </div>
+
+                  {/* Nearby Duplicate Surname Warning within 30M */}
+                  {nearbyDuplicateWarning && (
+                    <div className="p-3.5 rounded-xl bg-[#FEF3C7] border border-[#D97706]/40 text-xs text-[#92400E] space-y-1.5">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-[#D97706]" aria-hidden="true" />
+                        <span>
+                          {lang === 'ar' ? 'تنبيه: يوجد قبر يحمل نفس اللقب على بُعد أقل من 30 مترًا' : 'Attention : Sépulture similaire détectée à proximité'}
+                        </span>
+                      </div>
+                      <p className="leading-relaxed">
+                        {lang === 'ar'
+                          ? `قبر باسم "${nearbyDuplicateWarning.nom} ${nearbyDuplicateWarning.prenom}" موجود في ${formatZone(nearbyDuplicateWarning.carre)} على بُعد ${nearbyDuplicateWarning.distanceMeters} مترًا. يرجى التحقق للتأكد من عدم تكرار الإدخال.`
+                          : `Une tombe portant le même nom (« ${nearbyDuplicateWarning.nom} ${nearbyDuplicateWarning.prenom} ») est déjà enregistrée dans ${formatZone(nearbyDuplicateWarning.carre)} à ${nearbyDuplicateWarning.distanceMeters} m de cet emplacement. Veuillez vérifier pour éviter les doublons.`}
+                      </p>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>

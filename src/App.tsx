@@ -177,12 +177,25 @@ export default function App() {
     } catch {
       // Offline PWA fallback: search phonetically inside locally cached graves on this device (capped at 20)
       const cachedAll = readDeviceCache().filter((item) => {
-        if (item.statut !== 'valide') return false;
-        if (!phoneticMatches(nom, item.nom)) {
-          return false;
-        }
-        if (params.prenom?.trim() && !phoneticMatches(params.prenom.trim(), item.prenom)) {
-          return false;
+        if (item.statut !== 'valide' && item.statut !== 'en_attente') return false;
+        if (item.statut === 'en_attente' && item.cibleTombeId) return false;
+        const fullName = `${item.nom} ${item.prenom}`;
+        const reverseFullName = `${item.prenom} ${item.nom}`;
+        const matchesQuery =
+          phoneticMatches(nom, item.nom) ||
+          phoneticMatches(nom, item.prenom) ||
+          phoneticMatches(nom, fullName) ||
+          phoneticMatches(nom, reverseFullName);
+
+        if (!matchesQuery) return false;
+
+        if (params.prenom?.trim()) {
+          const prenomQuery = params.prenom.trim();
+          const matchesFirst =
+            phoneticMatches(prenomQuery, item.prenom) ||
+            phoneticMatches(prenomQuery, item.nom) ||
+            phoneticMatches(prenomQuery, fullName);
+          if (!matchesFirst) return false;
         }
         if (params.carre && params.carre !== 'all' && item.carre !== params.carre) return false;
         if (
@@ -197,11 +210,11 @@ export default function App() {
         }
         return true;
       });
-      const cached = cachedAll.slice(0, 20);
+      const cached = cachedAll.slice(0, 1000);
       setTombes(cached);
       setMatchingZones(computeMatchingZones(cached));
       setSearchTotalMatches(cachedAll.length);
-      setSearchTruncated(cachedAll.length > 20);
+      setSearchTruncated(cachedAll.length > 1000);
       if (!navigator.onLine) {
         setError(null);
       } else {

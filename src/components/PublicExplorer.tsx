@@ -215,11 +215,11 @@ export function PublicExplorer({
   );
 
   const mapTombes = useMemo(() => {
-    if (selectedTombe && !displayedTombes.some((item) => item.id === selectedTombe.id)) {
-      return [selectedTombe, ...displayedTombes];
+    if (selectedTombe && !tombes.some((item) => item.id === selectedTombe.id)) {
+      return [selectedTombe, ...tombes];
     }
-    return displayedTombes;
-  }, [displayedTombes, selectedTombe]);
+    return tombes;
+  }, [tombes, selectedTombe]);
 
   const handleSubmitSearch = (e: FormEvent) => {
     e.preventDefault();

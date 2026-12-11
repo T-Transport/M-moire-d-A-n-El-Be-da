@@ -1,10 +1,12 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import express from 'express';
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 import { createServer as createViteServer } from 'vite';
 import { requireAdmin, type AuthRequest } from './src/middleware/auth.ts';
 import {
@@ -61,7 +63,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_PUBLIC_SEARCH_RESULTS = 20;
+const MAX_PUBLIC_SEARCH_RESULTS = 1000;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isValidOptionalDate(value: unknown): value is string | null {
@@ -342,8 +344,8 @@ async function startServer() {
         typeof req.query.annee === 'string' && /^\d{4}$/.test(req.query.annee.trim())
           ? req.query.annee.trim()
           : undefined;
-      // Validation-first policy: public visitors only see validated graves
-      const includePending = false;
+      // Validation-first policy: public visitors see validated and pending newly-contributed graves
+      const includePending = true;
 
       const effectiveNom = nom ?? q ?? '';
       if (!id && effectiveNom.length < 2) {

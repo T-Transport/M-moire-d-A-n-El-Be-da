@@ -1,8 +1,6 @@
 {
-  "lastBackupAt": "2026-12-11T14:16:49.523Z",
-  "lastSupabaseSyncAt": null,
+  "lastBackupAt": "2026-12-11T17:51:12.147Z",
+  "lastSupabaseSyncAt": "2026-12-11T17:51:12.147Z",
   "pendingUpsertIds": [],
-  "pendingDeleteIds": [
-    "4da7117d-2b71-4b06-81de-27219c501afd"
-  ]
+  "pendingDeleteIds": []
 }

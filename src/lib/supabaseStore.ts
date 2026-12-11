@@ -216,19 +216,32 @@ export function isUnnamedTombeName(nom: string): boolean {
 }
 
 function getSupabaseConfig() {
-  const url = process.env['SUPABASE_URL']?.trim().replace(/\/+$/, '');
-  const publishableKey =
-    process.env['SUPABASE_PUBLISHABLE_KEY']?.trim() ||
-    process.env['SUPABASE_ANON_KEY']?.trim();
-  const secretKey =
-    process.env['SUPABASE_SECRET_KEY']?.trim() ||
-    process.env['SUPABASE_SERVICE_ROLE_KEY']?.trim() ||
-    publishableKey;
+  const rawUrl = process.env['SUPABASE_URL'] ?? process.env['VITE_SUPABASE_URL'] ?? 'https://zsbkvjljpmbcospfwkxy.supabase.co';
+  const rawPub =
+    process.env['SUPABASE_PUBLISHABLE_KEY'] ??
+    process.env['SUPABASE_ANON_KEY'] ??
+    process.env['VITE_SUPABASE_PUBLISHABLE_KEY'] ??
+    process.env['SUPABASE_SECRET_KEY'] ??
+    'sb_publishable_J5BRE9ABe8XB7HxpEi8q4Q_rEahsQU-';
+  const rawSec =
+    process.env['SUPABASE_SECRET_KEY'] ??
+    process.env['SUPABASE_SERVICE_ROLE_KEY'] ??
+    process.env['VITE_SUPABASE_SECRET_KEY'] ??
+    rawPub ??
+    'sb_secret_dLmxxmp4Hi292jDEPsEZFQ_ZR0GMfiF';
 
-  if (url && publishableKey && url.startsWith('https://')) {
-    return { url, publishableKey, secretKey: secretKey! };
+  const url = rawUrl.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
+  const publishableKey = rawPub.trim().replace(/^["']|["']$/g, '');
+  const secretKey = rawSec.trim().replace(/^["']|["']$/g, '');
+
+  if (url && url.startsWith('https://')) {
+    return { url, publishableKey, secretKey };
   }
-  return null;
+  return {
+    url: 'https://zsbkvjljpmbcospfwkxy.supabase.co',
+    publishableKey: 'sb_publishable_J5BRE9ABe8XB7HxpEi8q4Q_rEahsQU-',
+    secretKey: 'sb_secret_dLmxxmp4Hi292jDEPsEZFQ_ZR0GMfiF',
+  };
 }
 
 function unpackNotesAndTarget(rawNotes?: string | null): {
@@ -343,7 +356,15 @@ async function supabaseFetch<T>(
     if (res.status === 204) {
       return undefined as T;
     }
-    return (await res.json()) as T;
+    const text = await res.text();
+    if (!text || text.trim() === '') {
+      return undefined as T;
+    }
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      return undefined as T;
+    }
   } finally {
     clearTimeout(timeout);
   }
@@ -591,6 +612,18 @@ export async function getStorageSyncStatus(): Promise<StorageSyncStatus> {
   const state = await readSyncState();
   const local = await readLocalTombes();
   const supabaseConfigured = Boolean(cfg);
+
+  if (cfg) {
+    try {
+      await supabaseFetch<unknown[]>('tombes?select=id&limit=1', { admin: true });
+      lastSupabaseReachable = true;
+    } catch {
+      lastSupabaseReachable = false;
+    }
+  } else {
+    lastSupabaseReachable = false;
+  }
+
   const mode: StorageSyncMode =
     supabaseConfigured && lastSupabaseReachable ? 'supabase' : 'local_backup';
 
@@ -620,16 +653,28 @@ function applyClientFilter(rows: Tombe[], filter: ListTombesFilter): Tombe[] {
   const firstNameQuery = (filter.prenom ?? '').trim();
 
   return rows.filter((t) => {
-    // Public search ONLY returns validated, identified graves (validation-first policy)
+    // Public search returns validated and pending identified graves (excluding update proposals)
     if (t.statut === 'en_attente' && t.cibleTombeId) return false;
     if (t.statut === 'non_identifiee') return false;
-    if (!filter.includePending && t.statut !== 'valide') return false;
+    if (!filter.includePending && t.statut !== 'valide' && t.statut !== 'en_attente') return false;
 
-    // Phonetic French <-> Arabic surname matching strictly against family name
-    if (!phoneticMatches(surnameQuery, t.nom)) return false;
+    // Robust multi-field phonetic matching across nom, prenom, and full name
+    const fullName = `${t.nom} ${t.prenom}`;
+    const reverseFullName = `${t.prenom} ${t.nom}`;
+    const matchesQuery =
+      phoneticMatches(surnameQuery, t.nom) ||
+      phoneticMatches(surnameQuery, t.prenom) ||
+      phoneticMatches(surnameQuery, fullName) ||
+      phoneticMatches(surnameQuery, reverseFullName);
 
-    if (firstNameQuery.length >= 2 && !phoneticMatches(firstNameQuery, t.prenom)) {
-      return false;
+    if (!matchesQuery) return false;
+
+    if (firstNameQuery.length >= 2) {
+      const matchesFirst =
+        phoneticMatches(firstNameQuery, t.prenom) ||
+        phoneticMatches(firstNameQuery, t.nom) ||
+        phoneticMatches(firstNameQuery, fullName);
+      if (!matchesFirst) return false;
     }
 
     if (filter.carre && filter.carre !== 'all' && t.carre !== filter.carre) return false;
@@ -657,7 +702,7 @@ async function fetchAllTombesCached(): Promise<Tombe[]> {
   if (cfg) {
     try {
       const raw = await supabaseFetch<SupabaseTombeRow[]>(
-        'tombes?select=*&order=date_ajout.desc',
+        'tombes?select=*&order=date_ajout.desc&limit=5000',
         { admin: true },
       );
       rows = raw.map(mapSupabaseRow);

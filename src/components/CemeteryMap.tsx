@@ -621,7 +621,7 @@ export function CemeteryMap({
 
     tombes.forEach((tombe) => {
       const isSelected = !contributeMode && selectedTombe?.id === tombe.id;
-      const inSpotlight = !contributeMode || !spotlightCarre || tombe.carre === spotlightCarre;
+      const inSpotlight = !contributeMode ? true : !spotlightCarre || tombe.carre === spotlightCarre;
       const marker = L.marker([tombe.latitude, tombe.longitude], {
         icon: createTombPinIcon(tombe.statut, isSelected),
         zIndexOffset: isSelected ? 1000 : 100,

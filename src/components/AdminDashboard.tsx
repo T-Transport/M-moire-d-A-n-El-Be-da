@@ -24,6 +24,7 @@ import {
   UserPlus,
   Users,
   X,
+  MapPin,
 } from 'lucide-react';
 import { auth, authFetch, logOut, signInWithGoogle } from '../lib/firebase.ts';
 import type {
@@ -41,12 +42,13 @@ import type {
 import { CARRE_OPTIONS } from '../data/cemeteryZones.ts';
 import { formatFrenchDate } from '../lib/geo.ts';
 import { AdminLandmarksEditor } from './AdminLandmarksEditor.tsx';
+import { AdminCemeteryMap } from './AdminCemeteryMap.tsx';
 
 interface AdminDashboardProps {
   onDataMutated: () => void;
 }
 
-type AdminTab = 'pending' | 'all' | 'duplicates' | 'messages' | 'landmarks' | 'history' | 'admins';
+type AdminTab = 'pending' | 'all' | 'duplicates' | 'messages' | 'landmarks' | 'map' | 'history' | 'admins';
 
 const MOTIF_LABELS: Record<AdminMessageMotif, { label: string; colorClass: string }> = {
   suppression: {
@@ -85,6 +87,12 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
   const [auditLogs, setAuditLogs] = useState<AdminAuditEntry[]>([]);
   const [syncStatus, setSyncStatus] = useState<StorageSyncStatus | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
+  const [testingSync, setTestingSync] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    success: boolean;
+    message: string;
+    details?: string;
+  } | null>(null);
   const [botStatus, setBotStatus] = useState<KeepAliveBotStatus | null>(null);
   const [runningBot, setRunningBot] = useState(false);
   const [historySubTab, setHistorySubTab] = useState<'trash' | 'audit'>('trash');
@@ -100,6 +108,56 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
   const [search, setSearch] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const [selectedDuplicateKeys, setSelectedDuplicateKeys] = useState<Set<string>>(new Set());
+
+  const handleToggleSelectAllDuplicates = () => {
+    if (selectedDuplicateKeys.size === duplicates.length) {
+      setSelectedDuplicateKeys(new Set());
+    } else {
+      const allKeys = new Set(duplicates.map((g) => `${g.primary.id}-${g.duplicate.id}`));
+      setSelectedDuplicateKeys(allKeys);
+    }
+  };
+
+  const handleToggleSelectDuplicate = (key: string) => {
+    const next = new Set(selectedDuplicateKeys);
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+    setSelectedDuplicateKeys(next);
+  };
+
+  const handleBulkMergeDuplicates = async () => {
+    if (selectedDuplicateKeys.size === 0) return;
+    setBusyId('bulk-merge');
+    setError(null);
+    try {
+      let count = 0;
+      for (const key of selectedDuplicateKeys) {
+        const group = duplicates.find((g) => `${g.primary.id}-${g.duplicate.id}` === key);
+        if (!group) continue;
+        const res = await authFetch('/api/admin/tombes/merge', {
+          method: 'POST',
+          body: JSON.stringify({
+            primaryId: group.primary.id,
+            duplicateId: group.duplicate.id,
+          }),
+        });
+        if (res.ok) count++;
+      }
+      setSelectedDuplicateKeys(new Set());
+      await loadAdminData();
+      onDataMutated();
+      showTempFeedback(`${count} groupes de doublons fusionnés en masse avec succès.`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Erreur lors de la fusion en masse.');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   // Edit modal state
   const [editingTombe, setEditingTombe] = useState<Tombe | null>(null);
@@ -455,6 +513,46 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
       setError(err instanceof Error ? err.message : 'Erreur lors de la synchronisation.');
     } finally {
       setSyncingNow(false);
+    }
+  };
+
+  const handleTestSupabase = async () => {
+    setTestingSync(true);
+    setTestResult(null);
+    const start = performance.now();
+    try {
+      const res = await authFetch('/api/admin/sync-status');
+      const data = await res.json();
+      const duration = Math.round(performance.now() - start);
+      if (!res.ok) throw new Error(data.error || 'Erreur de test.');
+      const status = data.status;
+      if (status?.supabaseConfigured && status?.supabaseReachable) {
+        setTestResult({
+          success: true,
+          message: `Connexion Supabase opérationnelle (${duration} ms)`,
+          details: `Mode : ${status.mode} · Fiches totales : ${status.totalLocalRecords} · En attente : ${status.pendingLocalSyncCount} · Dernier sync : ${status.lastSupabaseSyncAt ? new Date(status.lastSupabaseSyncAt).toLocaleTimeString('fr-FR') : 'Jamais'}`,
+        });
+      } else if (status?.supabaseConfigured) {
+        setTestResult({
+          success: false,
+          message: 'Supabase configuré mais injoignable (basculement sur sauvegarde locale)',
+          details: 'Vérifiez vos variables SUPABASE_URL et SUPABASE_SECRET_KEY dans le serveur.',
+        });
+      } else {
+        setTestResult({
+          success: false,
+          message: 'Supabase non configuré (variables d’environnement manquantes)',
+          details: 'Utilisation de la sauvegarde de secours locale en temps réel.',
+        });
+      }
+    } catch (err: unknown) {
+      setTestResult({
+        success: false,
+        message: 'Échec du test de connexion Supabase',
+        details: err instanceof Error ? err.message : 'Erreur inconnue',
+      });
+    } finally {
+      setTestingSync(false);
     }
   };
 
@@ -876,6 +974,47 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         </div>
       )}
 
+      {/* Supabase Test & Verification Card */}
+      <div className="bg-white border border-[#E4E2DC] rounded-xl px-4 py-3.5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-[#14532D]/10 text-[#14532D] flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[#18181B]">
+                Test &amp; Vérification de la synchronisation Supabase
+              </p>
+              <p className="text-[11px] text-[#52525B]">
+                Vérifiez instantanément la liaison réseau et la réactivité de la base de données PostgreSQL.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleTestSupabase}
+            disabled={testingSync}
+            className="min-h-[38px] px-4 py-1.5 bg-[#14532D] hover:bg-[#166534] text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${testingSync ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{testingSync ? 'Test en cours…' : 'Tester la connexion Supabase'}</span>
+          </button>
+        </div>
+
+        {testResult && (
+          <div
+            className={`p-3 rounded-xl text-xs space-y-1 border ${
+              testResult.success
+                ? 'bg-[#14532D]/[0.06] border-[#14532D]/30 text-[#14532D]'
+                : 'bg-[#FEF3C7] border-[#D97706]/40 text-[#92400E]'
+            }`}
+          >
+            <p className="font-semibold">{testResult.message}</p>
+            {testResult.details && <p className="text-[11px] opacity-90 tabular-nums">{testResult.details}</p>}
+          </div>
+        )}
+      </div>
+
       {/* 24h Automatic Anti-Pause Supabase Bot Strip */}
       {botStatus && (
         <div className="bg-white border border-[#E4E2DC] rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -985,6 +1124,18 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('map')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-lg min-h-[38px] whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
+              activeTab === 'map'
+                ? 'bg-white text-[#18181B] shadow-sm'
+                : 'text-[#52525B] hover:text-[#18181B]'
+            }`}
+          >
+            <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Carte interactive</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('history')}
             className={`px-3.5 py-2 text-xs font-semibold rounded-lg min-h-[38px] whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
               activeTab === 'history'
@@ -1014,6 +1165,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         {activeTab !== 'duplicates' &&
           activeTab !== 'messages' &&
           activeTab !== 'landmarks' &&
+          activeTab !== 'map' &&
           activeTab !== 'admins' &&
           activeTab !== 'history' && (
           <div className="relative w-full md:w-80">
@@ -1039,6 +1191,15 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
             showTempFeedback(msg);
             onDataMutated();
           }}
+        />
+      ) : activeTab === 'map' ? (
+        <AdminCemeteryMap
+          tombes={tombes}
+          onDataMutated={() => {
+            loadAdminData();
+            onDataMutated();
+          }}
+          onNotify={showTempFeedback}
         />
       ) : activeTab === 'history' ? (
         <div className="space-y-4">
@@ -1444,21 +1605,60 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
           </div>
         ) : (
           <div className="space-y-4">
+            <div className="bg-white border border-[#E4E2DC] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2.5 text-xs font-semibold text-[#18181B] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedDuplicateKeys.size === duplicates.length && duplicates.length > 0}
+                  onChange={handleToggleSelectAllDuplicates}
+                  className="w-4 h-4 accent-[#14532D] rounded cursor-pointer"
+                />
+                <span>
+                  Tout cocher ({selectedDuplicateKeys.size} sur {duplicates.length} sélectionnés)
+                </span>
+              </label>
+
+              <button
+                type="button"
+                disabled={selectedDuplicateKeys.size === 0 || busyId === 'bulk-merge'}
+                onClick={handleBulkMergeDuplicates}
+                className="min-h-[40px] px-4 py-2 bg-[#14532D] hover:bg-[#166534] text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                <GitMerge className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {busyId === 'bulk-merge'
+                    ? 'Fusion en masse…'
+                    : `Fusionner la sélection (${selectedDuplicateKeys.size})`}
+                </span>
+              </button>
+            </div>
+
             {duplicates.map((group) => {
               const mergeKey = `${group.primary.id}-${group.duplicate.id}`;
+              const isChecked = selectedDuplicateKeys.has(mergeKey);
               return (
                 <article
                   key={mergeKey}
-                  className="bg-white border border-[#E4E2DC] rounded-2xl p-5 space-y-4"
+                  className={`bg-white border rounded-2xl p-5 space-y-4 transition-colors ${
+                    isChecked ? 'border-[#14532D] bg-[#14532D]/[0.02]' : 'border-[#E4E2DC]'
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EFECE6]">
-                    <div className="text-xs font-medium text-[#92400E]">
-                      {group.reason} · Distance :{' '}
-                      <span className="font-mono tabular-nums">{group.distanceMeters} m</span>
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => handleToggleSelectDuplicate(mergeKey)}
+                        className="w-4 h-4 accent-[#14532D] rounded cursor-pointer"
+                      />
+                      <div className="text-xs font-medium text-[#92400E]">
+                        {group.reason} · Distance :{' '}
+                        <span className="font-mono tabular-nums">{group.distanceMeters} m</span>
+                      </div>
                     </div>
                     <button
                       type="button"
-                      disabled={busyId === mergeKey}
+                      disabled={busyId === mergeKey || busyId === 'bulk-merge'}
                       onClick={() => handleMerge(group)}
                       className="min-h-[40px] px-4 py-2 bg-[#14532D] hover:bg-[#166534] text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
                     >
