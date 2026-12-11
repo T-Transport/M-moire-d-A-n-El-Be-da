@@ -1,0 +1,10 @@
+{
+  "lastRunAt": "2026-12-11T14:16:49.541Z",
+  "lastTrigger": "admin_manual",
+  "lastStatus": "local_only",
+  "lastMessage": "Sauvegarde locale vérifiée (5 fiches) — Supabase non encore configuré.",
+  "totalRuns": 2,
+  "recordsChecked": 5,
+  "recordsSynced": 0,
+  "heartbeatWritten": false
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Mémoire d'Aïn El Beïda",
+  "description": "Cartographie interactive, indexation et guidage GPS des tombes du cimetière d'Aïn El Beïda à Oran, Algérie.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
