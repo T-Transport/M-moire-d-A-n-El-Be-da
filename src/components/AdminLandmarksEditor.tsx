@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import L from 'leaflet';
 import {
+  AlertTriangle,
   Check,
   Crosshair,
   Landmark,
@@ -17,29 +18,42 @@ import {
 } from '../data/cemeteryZones.ts';
 import { CEMETERY_ALLEYS, LANDMARK_KIND_META } from '../data/cemeteryLandmarks.ts';
 import { authFetch } from '../lib/firebase.ts';
-import type { CemeteryLandmark, LandmarkKind } from '../types.ts';
+import type { CemeteryAlley, CemeteryLandmark, LandmarkKind } from '../types.ts';
 import { isValidLatLng, safeFlyTo } from '../lib/leafletSafe.ts';
 
 interface AdminLandmarksEditorProps {
   onLandmarksChanged: (message: string) => void;
 }
 
-const KINDS: LandmarkKind[] = ['gate', 'mosque', 'water', 'parking'];
+const KINDS: LandmarkKind[] = [
+  'gate',
+  'mosque',
+  'water',
+  'parking',
+  'pedestrian_access',
+  'alley',
+];
 
-function buildAdminLandmarkIcon(kind: LandmarkKind, selected: boolean): L.DivIcon {
-  const meta = LANDMARK_KIND_META[kind];
+function buildAdminLandmarkIcon(
+  kind: LandmarkKind,
+  selected: boolean,
+  estPraticable = true,
+): L.DivIcon {
+  const meta = LANDMARK_KIND_META[kind] ?? LANDMARK_KIND_META.gate;
+  const color = !estPraticable ? '#DC2626' : meta.color;
+  const badge = !estPraticable ? '!' : meta.badge;
   const size = selected ? 36 : 30;
   const r = selected ? 14.5 : 12;
   const halo = selected
-    ? `<circle cx="18" cy="18" r="17" fill="${meta.color}" fill-opacity="0.28"/>`
+    ? `<circle cx="18" cy="18" r="17" fill="${color}" fill-opacity="0.28"/>`
     : '';
   const center = size / 2;
   return L.divIcon({
     className: 'tomb-marker-icon',
     html: `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 2px 4px rgba(0,0,0,0.4))">
       ${halo}
-      <circle cx="${center}" cy="${center}" r="${r}" fill="${meta.color}" stroke="#FFFFFF" stroke-width="${selected ? 2.8 : 2.2}"/>
-      <text x="${center}" y="${center + 0.5}" text-anchor="middle" dominant-baseline="central" fill="#FFFFFF" font-size="${selected ? 12 : 11}" font-weight="700" font-family="system-ui,sans-serif">${meta.badge}</text>
+      <circle cx="${center}" cy="${center}" r="${r}" fill="${color}" stroke="#FFFFFF" stroke-width="${selected ? 2.8 : 2.2}"/>
+      <text x="${center}" y="${center + 0.5}" text-anchor="middle" dominant-baseline="central" fill="#FFFFFF" font-size="${selected ? 12 : 11}" font-weight="700" font-family="system-ui,sans-serif">${badge}</text>
     </svg>`,
     iconSize: [size, size],
     iconAnchor: [center, center],
@@ -48,6 +62,7 @@ function buildAdminLandmarkIcon(kind: LandmarkKind, selected: boolean): L.DivIco
 
 export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEditorProps) {
   const [landmarks, setLandmarks] = useState<CemeteryLandmark[]>([]);
+  const [alleys, setAlleys] = useState<CemeteryAlley[]>(CEMETERY_ALLEYS);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,11 +80,13 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
   const [formDescAr, setFormDescAr] = useState('');
   const [formLat, setFormLat] = useState('');
   const [formLng, setFormLng] = useState('');
+  const [formEstPraticable, setFormEstPraticable] = useState(true);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const satLayerRef = useRef<L.TileLayer | null>(null);
   const planLayerRef = useRef<L.TileLayer | null>(null);
+  const alleysLayerRef = useRef<L.LayerGroup | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const draftLayerRef = useRef<L.LayerGroup | null>(null);
   const addingModeRef = useRef(addingMode);
@@ -83,6 +100,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Chargement impossible.');
       setLandmarks(Array.isArray(data.landmarks) ? data.landmarks : []);
+      setAlleys(Array.isArray(data.alleys) && data.alleys.length > 0 ? data.alleys : CEMETERY_ALLEYS);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Erreur lors du chargement des repères.');
     } finally {
@@ -105,6 +123,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     setFormDescAr(lm.descriptionAr);
     setFormLat(lm.latitude.toFixed(6));
     setFormLng(lm.longitude.toFixed(6));
+    setFormEstPraticable(lm.estPraticable !== false);
     if (flyTo && mapRef.current && isValidLatLng(lm.latitude, lm.longitude)) {
       safeFlyTo(mapRef.current, [lm.latitude, lm.longitude], 19, { duration: 0.45 });
     }
@@ -195,16 +214,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
       }).addTo(map);
     });
 
-    CEMETERY_ALLEYS.forEach((alley) => {
-      L.polyline(alley.coordinates, {
-        color: '#FDE68A',
-        weight: 2.2,
-        opacity: 0.85,
-        dashArray: '5 5',
-        interactive: false,
-      }).addTo(map);
-    });
-
+    alleysLayerRef.current = L.layerGroup().addTo(map);
     markersLayerRef.current = L.layerGroup().addTo(map);
     draftLayerRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
@@ -245,6 +255,79 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     }
   }, [baseLayer]);
 
+  const handleToggleAlleyStatus = useCallback(
+    async (alley: CemeteryAlley) => {
+      const nextStatus = alley.estPraticable === false;
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await authFetch(`/api/admin/alleys/${encodeURIComponent(alley.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ estPraticable: nextStatus }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Mise à jour impossible.');
+        const updated: CemeteryAlley = data.alley;
+        setAlleys((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+        onLandmarksChanged(
+          `Allée « ${updated.nameFr} » marquée : ${nextStatus ? 'Praticable' : 'Fermée / Obstacle'}.`,
+        );
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Erreur lors du basculement d’allée.');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onLandmarksChanged],
+  );
+
+  // Render interactive alleys (Practicable = green/neutral, Closed = dashed red + alert icon)
+  useEffect(() => {
+    const group = alleysLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    alleys.forEach((alley) => {
+      const validCoords = alley.coordinates.filter(([lat, lng]) => isValidLatLng(lat, lng));
+      if (validCoords.length < 2) return;
+      const isClosed = alley.estPraticable === false;
+
+      const line = L.polyline(validCoords, {
+        color: isClosed ? '#DC2626' : '#22C55E',
+        weight: isClosed ? 3.5 : 2.5,
+        opacity: 0.9,
+        dashArray: isClosed ? '8 6' : '5 5',
+      });
+      line.bindTooltip(
+        `${alley.nameFr} · ${isClosed ? 'Fermée / Obstacle' : 'Praticable'} (cliquer pour basculer)`,
+      );
+      line.on('click', () => {
+        if (!addingModeRef.current) {
+          handleToggleAlleyStatus(alley);
+        }
+      });
+      line.addTo(group);
+
+      if (isClosed) {
+        const mid = validCoords[Math.floor(validCoords.length / 2)];
+        if (isValidLatLng(mid[0], mid[1])) {
+          const warn = L.marker([mid[0], mid[1]], {
+            icon: L.divIcon({
+              className: 'tomb-marker-icon',
+              html: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2L22 20H2L12 2Z" fill="#DC2626" stroke="#FFF" stroke-width="2"/><text x="12" y="17" text-anchor="middle" fill="#FFF" font-size="11" font-weight="800" font-family="system-ui,sans-serif">!</text></svg>`,
+              iconSize: [24, 24],
+              iconAnchor: [12, 12],
+            }),
+            zIndexOffset: 500,
+          });
+          warn.bindTooltip(`${alley.nameFr} — Fermée / Obstacle (cliquer pour rouvrir)`);
+          warn.on('click', () => handleToggleAlleyStatus(alley));
+          warn.addTo(group);
+        }
+      }
+    });
+  }, [alleys, handleToggleAlleyStatus]);
+
   // Render draggable landmark pins
   useEffect(() => {
     const group = markersLayerRef.current;
@@ -254,16 +337,20 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     landmarks.forEach((lm) => {
       if (!isValidLatLng(lm.latitude, lm.longitude)) return;
       const isSelected = !addingMode && selectedId === lm.id;
+      const isPraticable = lm.estPraticable !== false;
       const marker = L.marker([lm.latitude, lm.longitude], {
         draggable: true,
-        icon: buildAdminLandmarkIcon(lm.kind, isSelected),
+        icon: buildAdminLandmarkIcon(lm.kind, isSelected, isPraticable),
         zIndexOffset: isSelected ? 900 : 300,
       });
 
-      marker.bindTooltip(`${lm.nameFr} (glisser pour recalibrer)`, {
-        direction: 'top',
-        offset: [0, -14],
-      });
+      marker.bindTooltip(
+        `${lm.nameFr}${!isPraticable ? ' [Fermé / Obstacle]' : ''} (glisser pour recalibrer)`,
+        {
+          direction: 'top',
+          offset: [0, -14],
+        },
+      );
 
       marker.on('click', () => {
         selectLandmarkForEdit(lm, false);
@@ -289,7 +376,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
 
     const marker = L.marker([draftCoords.lat, draftCoords.lng], {
       draggable: true,
-      icon: buildAdminLandmarkIcon(formKind, true),
+      icon: buildAdminLandmarkIcon(formKind, true, formEstPraticable),
       zIndexOffset: 1000,
     });
     marker.on('dragend', () => {
@@ -301,19 +388,20 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
       setFormLng(lng.toFixed(6));
     });
     marker.addTo(group);
-  }, [addingMode, draftCoords, formKind]);
+  }, [addingMode, draftCoords, formKind, formEstPraticable]);
 
   const startAddingLandmark = () => {
     setSelectedId(null);
     setAddingMode(true);
     setDraftCoords(null);
-    setFormKind('water');
+    setFormKind('pedestrian_access');
     setFormNameFr('');
     setFormNameAr('');
     setFormDescFr('');
     setFormDescAr('');
     setFormLat('');
     setFormLng('');
+    setFormEstPraticable(true);
     setError(null);
   };
 
@@ -344,6 +432,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
             descriptionAr: formDescAr.trim() || formDescFr.trim(),
             latitude: lat,
             longitude: lng,
+            estPraticable: formEstPraticable,
           }),
         });
         const data = await res.json();
@@ -363,6 +452,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
             descriptionAr: formDescAr.trim(),
             latitude: lat,
             longitude: lng,
+            estPraticable: formEstPraticable,
           }),
         });
         const data = await res.json();
@@ -406,6 +496,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Réinitialisation impossible.');
       setLandmarks(data.landmarks ?? []);
+      setAlleys(data.alleys ?? CEMETERY_ALLEYS);
       setSelectedId(null);
       setAddingMode(false);
       setConfirmReset(false);
@@ -562,9 +653,9 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
 
               <div>
                 <label className="block text-[11px] font-semibold text-[#27272A] mb-1">Type</label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                   {KINDS.map((k) => {
-                    const meta = LANDMARK_KIND_META[k];
+                    const meta = LANDMARK_KIND_META[k] ?? LANDMARK_KIND_META.gate;
                     const active = formKind === k;
                     return (
                       <button
@@ -584,6 +675,25 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
                   })}
                 </div>
               </div>
+
+              {(formKind === 'alley' || formKind === 'pedestrian_access' || formKind === 'gate') && (
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[#D4D0C5] bg-[#F7F6F2]">
+                  <span className="text-[11px] font-semibold text-[#27272A]">
+                    État d’accès (REQ-10) :
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFormEstPraticable((prev) => !prev)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                      formEstPraticable
+                        ? 'bg-[#15803D] text-white'
+                        : 'bg-[#DC2626] text-white'
+                    }`}
+                  >
+                    {formEstPraticable ? 'Praticable' : 'Fermée / Obstacle'}
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
@@ -697,10 +807,11 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
             {loading ? (
               <div className="p-6 text-center text-xs text-[#52525B]">Chargement des repères…</div>
             ) : (
-              <ul className="divide-y divide-[#EFECE6] max-h-[400px] overflow-y-auto">
+              <ul className="divide-y divide-[#EFECE6] max-h-[260px] overflow-y-auto">
                 {landmarks.map((lm) => {
-                  const meta = LANDMARK_KIND_META[lm.kind];
+                  const meta = LANDMARK_KIND_META[lm.kind] ?? LANDMARK_KIND_META.gate;
                   const isActive = !addingMode && selectedId === lm.id;
+                  const isClosed = lm.estPraticable === false;
                   return (
                     <li key={lm.id}>
                       <button
@@ -713,13 +824,16 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span
                             className="w-6 h-6 rounded-full text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0"
-                            style={{ backgroundColor: meta.color }}
+                            style={{ backgroundColor: isClosed ? '#DC2626' : meta.color }}
                           >
-                            {meta.badge}
+                            {isClosed ? '!' : meta.badge}
                           </span>
                           <div className="min-w-0">
                             <p className="text-xs font-semibold text-[#18181B] truncate">
-                              {lm.nameFr}
+                              {lm.nameFr}{' '}
+                              {isClosed && (
+                                <span className="text-[#DC2626]">(Fermé / Obstacle)</span>
+                              )}
                             </p>
                             <p className="text-[11px] text-[#52525B] truncate tabular-nums">
                               {lm.nearCarre} · {lm.latitude.toFixed(5)}, {lm.longitude.toFixed(5)}
@@ -735,6 +849,53 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
                 })}
               </ul>
             )}
+          </div>
+
+          {/* 1-Click Alleys Practicable / Obstacle Status Toggle (REQ-10) */}
+          <div className="bg-white border border-[#E4E2DC] rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#EFECE6] flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-[#18181B]">
+                Allées principales &amp; Obstacles ({alleys.length})
+              </h3>
+              <span className="text-[11px] text-[#52525B]">Basculer en un clic</span>
+            </div>
+            <ul className="divide-y divide-[#EFECE6] max-h-[260px] overflow-y-auto">
+              {alleys.map((alley) => {
+                const isClosed = alley.estPraticable === false;
+                return (
+                  <li
+                    key={alley.id}
+                    className="px-4 py-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#18181B] truncate">
+                        {alley.nameFr}
+                      </p>
+                      <p
+                        className={`text-[11px] font-medium inline-flex items-center gap-1 ${
+                          isClosed ? 'text-[#DC2626]' : 'text-[#15803D]'
+                        }`}
+                      >
+                        {isClosed && <AlertTriangle className="w-3 h-3" aria-hidden="true" />}
+                        <span>{isClosed ? 'Fermée / Obstacle' : 'Praticable'}</span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleToggleAlleyStatus(alley)}
+                      className={`min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors shrink-0 cursor-pointer disabled:opacity-60 ${
+                        isClosed
+                          ? 'bg-[#15803D] hover:bg-[#166534] text-white'
+                          : 'bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FCA5A5] text-[#991B1B]'
+                      }`}
+                    >
+                      {isClosed ? 'Rouvrir (Praticable)' : 'Marquer Fermée'}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
         </div>
       </div>

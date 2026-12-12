@@ -5,13 +5,14 @@ import { PublicExplorer } from './components/PublicExplorer.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { GlobalFooter } from './components/GlobalFooter.tsx';
 import { useI18n } from './lib/i18n.tsx';
-import { phoneticMatches } from './lib/phonetic.ts';
+import { evaluateTombeSearchMatch, getBilingualDisplayParts } from './lib/phonetic.ts';
 import { flushOfflineQueue } from './lib/offlineQueue.ts';
 import { preloadCemeteryMapTiles } from './lib/tilePreloader.ts';
 import { decodeOfflineShareHash } from './lib/offlineMapExport.ts';
-import { syncSavedProcheIfPresent } from './lib/favorites.ts';
-import { CEMETERY_LANDMARKS } from './data/cemeteryLandmarks.ts';
+import { readSavedProches, syncSavedProcheIfPresent } from './lib/favorites.ts';
+import { CEMETERY_ALLEYS, CEMETERY_LANDMARKS } from './data/cemeteryLandmarks.ts';
 import type {
+  CemeteryAlley,
   CemeteryLandmark,
   ConfirmationNotice,
   MatchingZone,
@@ -49,8 +50,9 @@ function mergeIntoDeviceCache(incoming: Tombe[]) {
     const map = new Map<string, Tombe>();
     readDeviceCache().forEach((t) => map.set(t.id, t));
     incoming.forEach((t) => {
+      const { matchedViaSpouse: _drop, ...clean } = t;
       map.set(t.id, {
-        ...t,
+        ...clean,
         photoUrl: t.photoUrl && t.photoUrl.startsWith('data:') ? null : t.photoUrl,
       });
     });
@@ -98,6 +100,7 @@ export default function App() {
   );
   const [reportTargetTombe, setReportTargetTombe] = useState<Tombe | null>(null);
   const [landmarks, setLandmarks] = useState<CemeteryLandmark[]>(CEMETERY_LANDMARKS);
+  const [alleys, setAlleys] = useState<CemeteryAlley[]>(CEMETERY_ALLEYS);
   const [notice, setNotice] = useState<ConfirmationNotice | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const lastSearchRef = useRef<SearchTombesParams | null>(null);
@@ -109,6 +112,9 @@ export default function App() {
       const data = await res.json();
       if (Array.isArray(data.landmarks) && data.landmarks.length > 0) {
         setLandmarks(data.landmarks as CemeteryLandmark[]);
+      }
+      if (Array.isArray(data.alleys) && data.alleys.length > 0) {
+        setAlleys(data.alleys as CemeteryAlley[]);
       }
     } catch {
       // Keep authentic OSM defaults when offline
@@ -175,47 +181,25 @@ export default function App() {
       setSearchTruncated(Boolean(data.truncated));
       mergeIntoDeviceCache(rows);
     } catch {
-      // Offline PWA fallback: search phonetically inside locally cached graves on this device (capped at 20)
-      const cachedAll = readDeviceCache().filter((item) => {
-        if (item.statut !== 'valide' && item.statut !== 'en_attente') return false;
-        if (item.statut === 'en_attente' && item.cibleTombeId) return false;
-        const fullName = `${item.nom} ${item.prenom}`;
-        const reverseFullName = `${item.prenom} ${item.nom}`;
-        const spouseCombined = item.nomConjoint ? `${item.nom} ${item.nomConjoint}` : '';
-        const spouseWithFirst = item.nomConjoint ? `${item.prenom} ${item.nomConjoint}` : '';
-        const matchesQuery =
-          phoneticMatches(nom, item.nom) ||
-          phoneticMatches(nom, item.prenom) ||
-          (item.nomConjoint && phoneticMatches(nom, item.nomConjoint)) ||
-          (spouseCombined && phoneticMatches(nom, spouseCombined)) ||
-          (spouseWithFirst && phoneticMatches(nom, spouseWithFirst)) ||
-          phoneticMatches(nom, fullName) ||
-          phoneticMatches(nom, reverseFullName);
+      // Offline PWA fallback: search phonetically across device cache + saved proches (OR nom / nom_conjoint)
+      const offlinePoolMap = new Map<string, Tombe>();
+      readSavedProches().forEach((item) => offlinePoolMap.set(item.id, item));
+      readDeviceCache().forEach((item) => offlinePoolMap.set(item.id, item));
 
-        if (!matchesQuery) return false;
-
-        if (params.prenom?.trim()) {
-          const prenomQuery = params.prenom.trim();
-          const matchesFirst =
-            phoneticMatches(prenomQuery, item.prenom) ||
-            phoneticMatches(prenomQuery, item.nom) ||
-            (item.nomConjoint && phoneticMatches(prenomQuery, item.nomConjoint)) ||
-            phoneticMatches(prenomQuery, fullName);
-          if (!matchesFirst) return false;
+      const cachedAll: Tombe[] = [];
+      for (const item of offlinePoolMap.values()) {
+        const res = evaluateTombeSearchMatch(item, {
+          nom,
+          prenom: params.prenom,
+          carre: params.carre,
+          region: params.region,
+          annee: params.annee,
+          includePending: true,
+        });
+        if (res.matched) {
+          cachedAll.push(res.matchedViaSpouse ? { ...item, matchedViaSpouse: true } : { ...item, matchedViaSpouse: false });
         }
-        if (params.carre && params.carre !== 'all' && item.carre !== params.carre) return false;
-        if (
-          params.region &&
-          params.region !== 'all' &&
-          !item.regionCarre.toLowerCase().includes(params.region.toLowerCase())
-        ) {
-          return false;
-        }
-        if (params.annee && params.annee !== 'all' && !item.dateDeces?.startsWith(params.annee)) {
-          return false;
-        }
-        return true;
-      });
+      }
       const cached = cachedAll.slice(0, 1000);
       setTombes(cached);
       setMatchingZones(computeMatchingZones(cached));
@@ -476,6 +460,7 @@ export default function App() {
         <PublicExplorer
           tombes={tombes}
           landmarks={landmarks}
+          alleys={alleys}
           matchingZones={matchingZones}
           searchTotalMatches={searchTotalMatches}
           searchTruncated={searchTruncated}
@@ -511,7 +496,10 @@ export default function App() {
                 message:
                   created.statut === 'en_attente'
                     ? `${created.carre} — ${t('statusPending')}`
-                    : `${created.nom} ${created.prenom} · ${created.carre}`,
+                    : (() => {
+                        const p = getBilingualDisplayParts(created).primaryLine;
+                        return `${p.prenom} ${p.nom} · ${created.carre}`;
+                      })(),
               });
             }}
             onViewOnMap={handleViewOnMap}

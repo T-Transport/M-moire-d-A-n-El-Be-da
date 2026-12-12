@@ -24,9 +24,11 @@ import {
   CEMETERY_ALLEYS,
   CEMETERY_LANDMARKS,
   buildLandmarkGuidance,
+  computePracticablePedestrianRoute,
   getShortLandmarkLabel,
 } from '../data/cemeteryLandmarks.ts';
 import type {
+  CemeteryAlley,
   CemeteryLandmark,
   GpsPosition,
   LandmarkKind,
@@ -47,6 +49,7 @@ import {
   isInsideCemeteryPerimeter,
 } from '../lib/geo.ts';
 import { useI18n } from '../lib/i18n.tsx';
+import { getBilingualDisplayParts } from '../lib/phonetic.ts';
 import {
   isFullMapPreloaded,
   preloadCemeteryMapTiles,
@@ -62,6 +65,7 @@ import {
 interface CemeteryMapProps {
   tombes: Tombe[];
   landmarks?: CemeteryLandmark[];
+  alleys?: CemeteryAlley[];
   unnamedInSpotlight?: Tombe[];
   matchingZones?: MatchingZone[];
   selectedTombe: Tombe | null;
@@ -190,7 +194,7 @@ function createUserLocationIcon(): L.DivIcon {
   return cachedUserLocationIcon;
 }
 
-const landmarkIconCache = new Map<LandmarkKind, L.DivIcon>();
+const landmarkIconCache = new Map<string, L.DivIcon>();
 
 function escapePopupHtml(str: string): string {
   return str
@@ -201,8 +205,9 @@ function escapePopupHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function createLandmarkIcon(kind: LandmarkKind): L.DivIcon {
-  const cached = landmarkIconCache.get(kind);
+function createLandmarkIcon(kind: LandmarkKind, estPraticable = true): L.DivIcon {
+  const key = `${kind}:${estPraticable ? '1' : '0'}`;
+  const cached = landmarkIconCache.get(key);
   if (cached) return cached;
 
   const config: Record<LandmarkKind, { bg: string; glyph: string }> = {
@@ -226,9 +231,24 @@ function createLandmarkIcon(kind: LandmarkKind): L.DivIcon {
       glyph:
         '<text x="15" y="19.5" text-anchor="middle" fill="#FFF" font-size="13" font-weight="700" font-family="system-ui,sans-serif">P</text>',
     },
+    pedestrian_access: {
+      bg: '#0F766E',
+      glyph:
+        '<text x="15" y="19.5" text-anchor="middle" fill="#FFF" font-size="13" font-weight="700" font-family="system-ui,sans-serif">A</text>',
+    },
+    alley: {
+      bg: '#059669',
+      glyph:
+        '<text x="15" y="19.5" text-anchor="middle" fill="#FFF" font-size="13" font-weight="700" font-family="system-ui,sans-serif">L</text>',
+    },
   };
 
-  const { bg, glyph } = config[kind];
+  const base = config[kind] ?? config.gate;
+  const bg = !estPraticable ? '#DC2626' : base.bg;
+  const glyph = !estPraticable
+    ? '<text x="15" y="19.5" text-anchor="middle" fill="#FFF" font-size="14" font-weight="800" font-family="system-ui,sans-serif">!</text>'
+    : base.glyph;
+
   const icon = L.divIcon({
     className: 'tomb-marker-icon',
     html: `<svg width="30" height="30" viewBox="0 0 30 30" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 2px 3px rgba(0,0,0,0.32))">
@@ -239,13 +259,30 @@ function createLandmarkIcon(kind: LandmarkKind): L.DivIcon {
     iconAnchor: [15, 15],
     popupAnchor: [0, -14],
   });
-  landmarkIconCache.set(kind, icon);
+  landmarkIconCache.set(key, icon);
   return icon;
+}
+
+let cachedClosedObstacleIcon: L.DivIcon | null = null;
+function createClosedObstacleIcon(): L.DivIcon {
+  if (!cachedClosedObstacleIcon) {
+    cachedClosedObstacleIcon = L.divIcon({
+      className: 'tomb-marker-icon',
+      html: `<svg width="26" height="26" viewBox="0 0 26 26" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 2px 3px rgba(0,0,0,0.35))">
+        <path d="M13 2.5L23.5 21.5H2.5L13 2.5Z" fill="#DC2626" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+        <text x="13" y="18.2" text-anchor="middle" fill="#FFFFFF" font-size="11.5" font-weight="800" font-family="system-ui,sans-serif">!</text>
+      </svg>`,
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+    });
+  }
+  return cachedClosedObstacleIcon;
 }
 
 export function CemeteryMap({
   tombes,
   landmarks = CEMETERY_LANDMARKS,
+  alleys = CEMETERY_ALLEYS,
   unnamedInSpotlight = [],
   matchingZones = [],
   selectedTombe,
@@ -670,15 +707,33 @@ export function CemeteryMap({
         opacity: inSpotlight ? 1 : 0.3,
       });
 
-      marker.bindTooltip(
-        tombe.statut === 'non_identifiee'
-          ? `${t('unnamedTombTitle')} — ${formatZone(tombe.carre)}`
-          : `${tombe.nom} ${tombe.prenom}${tombe.nomConjoint ? ` (${t('spouseShortPrefix')}${tombe.nomConjoint})` : ''} — ${formatZone(tombe.carre)}`,
-        {
-          direction: 'top',
-          offset: [0, isSelected ? -38 : -28],
-        },
-      );
+      let tooltipHtml: string;
+      if (tombe.statut === 'non_identifiee') {
+        tooltipHtml = `<strong>${escapePopupHtml(t('unnamedTombTitle'))}</strong><br/><span style="color:#52525B;font-size:11px">${escapePopupHtml(formatZone(tombe.carre))}</span>`;
+      } else {
+        const parts = getBilingualDisplayParts(tombe);
+        const pLine = parts.primaryLine;
+        const pSpouse = pLine.nomConjoint
+          ? ` (${pLine.lang === 'ar' ? 'زوجة' : 'épouse'} ${pLine.nomConjoint})`
+          : '';
+        const pText = `${pLine.prenom} ${pLine.nom}${pSpouse}`.trim();
+        const sLine = parts.secondaryLine;
+        const sSpouse = sLine?.nomConjoint
+          ? ` (${sLine.lang === 'ar' ? 'زوجة' : 'épouse'} ${sLine.nomConjoint})`
+          : '';
+        const sText = sLine ? `${sLine.prenom} ${sLine.nom}${sSpouse}`.trim() : '';
+
+        tooltipHtml = `<div style="line-height:1.35">
+          <div dir="${pLine.dir}" lang="${pLine.lang}" style="font-weight:700;color:#18181B">${escapePopupHtml(pText)}</div>
+          ${sText && sLine ? `<div dir="${sLine.dir}" lang="${sLine.lang}" style="font-size:11px;color:#52525B">${escapePopupHtml(sText)}</div>` : ''}
+          <div style="font-size:11px;color:#14532D;font-weight:600;margin-top:2px">${escapePopupHtml(formatZone(tombe.carre))}</div>
+        </div>`;
+      }
+
+      marker.bindTooltip(tooltipHtml, {
+        direction: 'top',
+        offset: [0, isSelected ? -38 : -28],
+      });
 
       marker.on('click', () => {
         if (!contributeMode) {
@@ -690,7 +745,7 @@ export function CemeteryMap({
     });
   }, [tombes, selectedTombe, onSelectTombe, contributeMode, spotlightCarre, formatZone, t]);
 
-  // Render authentic OpenStreetMap alleys and calibrated functional landmarks (entrances, mosque, water points, parkings)
+  // Render authentic OpenStreetMap alleys (including obstacles/closed alleys) and calibrated landmarks
   useEffect(() => {
     const group = landmarksLayerRef.current;
     if (!group) return;
@@ -698,29 +753,69 @@ export function CemeteryMap({
 
     if (!showLandmarks) return;
 
-    CEMETERY_ALLEYS.forEach((alley) => {
-      // Crisp outer casing + inner footpath along the true OSM avenues between Carrés
-      L.polyline(alley.coordinates, {
-        color: baseLayer === 'satellite' ? '#18181B' : '#A8A29E',
-        weight: currentZoom >= 17 ? 5 : 3.4,
-        opacity: baseLayer === 'satellite' ? 0.45 : 0.42,
-        interactive: false,
-      }).addTo(group);
+    const activeAlleys = alleys && alleys.length > 0 ? alleys : CEMETERY_ALLEYS;
+    activeAlleys.forEach((alley) => {
+      const validCoords = alley.coordinates.filter(([lat, lng]) => isValidLatLng(lat, lng));
+      if (validCoords.length < 2) return;
+      const isClosed = alley.estPraticable === false;
 
-      L.polyline(alley.coordinates, {
-        color: baseLayer === 'satellite' ? '#FDE68A' : '#B45309',
-        weight: currentZoom >= 17 ? 2.6 : 1.9,
-        opacity: baseLayer === 'satellite' ? 0.88 : 0.65,
-        dashArray: '6 5',
-        interactive: false,
-      }).addTo(group);
+      if (isClosed) {
+        L.polyline(validCoords, {
+          color: '#FFFFFF',
+          weight: currentZoom >= 17 ? 6 : 4,
+          opacity: 0.75,
+          interactive: false,
+        }).addTo(group);
+
+        L.polyline(validCoords, {
+          color: '#DC2626',
+          weight: currentZoom >= 17 ? 3.4 : 2.5,
+          opacity: 0.95,
+          dashArray: '8 6',
+          interactive: false,
+        }).addTo(group);
+
+        const midIdx = Math.floor(validCoords.length / 2);
+        const [midLat, midLng] = validCoords[midIdx];
+        if (isValidLatLng(midLat, midLng)) {
+          const alleyTitle = lang === 'ar' ? alley.nameAr : alley.nameFr;
+          L.marker([midLat, midLng], {
+            icon: createClosedObstacleIcon(),
+            zIndexOffset: 360,
+          })
+            .bindTooltip(
+              `<strong>${escapePopupHtml(alleyTitle)}</strong><br/><span>${escapePopupHtml(t('closedAlleyWarning'))}</span>`,
+              { direction: 'top', offset: [0, -12] },
+            )
+            .addTo(group);
+        }
+      } else {
+        // Crisp navigable footpath along OSM avenues
+        L.polyline(validCoords, {
+          color: baseLayer === 'satellite' ? '#18181B' : '#A8A29E',
+          weight: currentZoom >= 17 ? 5 : 3.4,
+          opacity: baseLayer === 'satellite' ? 0.45 : 0.42,
+          interactive: false,
+        }).addTo(group);
+
+        L.polyline(validCoords, {
+          color: baseLayer === 'satellite' ? '#FDE68A' : '#16A34A',
+          weight: currentZoom >= 17 ? 2.6 : 1.9,
+          opacity: baseLayer === 'satellite' ? 0.88 : 0.7,
+          dashArray: '6 5',
+          interactive: false,
+        }).addTo(group);
+      }
     });
 
     const activeLandmarks = landmarks.length > 0 ? landmarks : CEMETERY_LANDMARKS;
     activeLandmarks.forEach((lm) => {
+      if (!isValidLatLng(lm.latitude, lm.longitude)) return;
+      const isClosed = lm.estPraticable === false;
       const marker = L.marker([lm.latitude, lm.longitude], {
-        icon: createLandmarkIcon(lm.kind),
-        zIndexOffset: lm.kind === 'mosque' || lm.kind === 'gate' ? 320 : 250,
+        icon: createLandmarkIcon(lm.kind, !isClosed),
+        zIndexOffset:
+          lm.kind === 'mosque' || lm.kind === 'gate' || lm.kind === 'pedestrian_access' ? 320 : 250,
       });
 
       const label = lang === 'ar' ? lm.nameAr : lm.nameFr;
@@ -730,7 +825,7 @@ export function CemeteryMap({
         (lm.kind !== 'water' && currentZoom >= 17) || (lm.kind === 'water' && currentZoom >= 18);
 
       if (showPermanentMicroLabel) {
-        marker.bindTooltip(escapePopupHtml(shortLabel), {
+        marker.bindTooltip(escapePopupHtml(isClosed ? `${shortLabel} (!)` : shortLabel), {
           permanent: true,
           direction: 'bottom',
           offset: [0, 14],
@@ -738,7 +833,9 @@ export function CemeteryMap({
         });
       } else {
         marker.bindTooltip(
-          `<strong>${escapePopupHtml(label)}</strong>${desc ? `<br/><span style="font-size:11px">${escapePopupHtml(desc)}</span>` : ''}`,
+          `<strong>${escapePopupHtml(label)}</strong>${
+            isClosed ? `<br/><span style="color:#DC2626;font-weight:700">${escapePopupHtml(t('alleyClosedLabel'))}</span>` : ''
+          }${desc ? `<br/><span style="font-size:11px">${escapePopupHtml(desc)}</span>` : ''}`,
           {
             direction: 'top',
             offset: [0, -14],
@@ -751,6 +848,7 @@ export function CemeteryMap({
       const popupHtml = `
         <div style="min-width:190px;max-width:250px;font-family:system-ui,sans-serif;line-height:1.4">
           <div style="font-weight:700;font-size:13px;color:#18181B">${escapePopupHtml(label)}</div>
+          ${isClosed ? `<div style="font-size:11px;color:#DC2626;font-weight:700;margin-top:3px">${escapePopupHtml(t('closedAlleyWarning'))}</div>` : ''}
           ${desc ? `<div style="font-size:11.5px;color:#52525B;margin-top:3px">${escapePopupHtml(desc)}</div>` : ''}
           <div style="font-size:11px;color:#14532D;font-weight:600;margin-top:6px">${escapePopupHtml(lang === 'ar' ? `بالقرب من: ${nearLabel}` : `À proximité : ${nearLabel}`)}</div>
           <div style="font-size:10.5px;font-family:ui-monospace,monospace;color:#71717A;margin-top:2px" dir="ltr">${lm.latitude.toFixed(6)}, ${lm.longitude.toFixed(6)}</div>
@@ -760,7 +858,7 @@ export function CemeteryMap({
       marker.bindPopup(popupHtml);
       marker.addTo(group);
     });
-  }, [showLandmarks, landmarks, baseLayer, currentZoom, lang, formatZone]);
+  }, [showLandmarks, landmarks, alleys, baseLayer, currentZoom, lang, formatZone, t]);
 
   // Render unnamed graves ONLY when zoomed closely into a specific Carré in contribute mode (privacy-safe anti-duplicate helper)
   useEffect(() => {
@@ -1006,7 +1104,7 @@ export function CemeteryMap({
       .addTo(userGroup);
   }, [userPosition, lang]);
 
-  // Draw live pedestrian guidance route between userPosition and selectedTombe
+  // Draw live practicable pedestrian guidance route avoiding closed alleys & prioritizing pedestrian access
   useEffect(() => {
     const routeGroup = routeLayerRef.current;
     const map = mapRef.current;
@@ -1026,27 +1124,45 @@ export function CemeteryMap({
       return;
     }
 
-    const straightDist = haversineMeters(
+    const computedRoute = computePracticablePedestrianRoute(
       userPosition.latitude,
       userPosition.longitude,
       selectedTombe.latitude,
       selectedTombe.longitude,
+      landmarks,
+      alleys,
     );
-    setRouteDistanceMeters(straightDist);
+    const safeWaypoints = computedRoute.waypoints.filter(([lat, lng]) => isValidLatLng(lat, lng));
+    setRouteDistanceMeters(computedRoute.totalMeters);
 
-    const directLine = L.polyline(
-      [
-        [userPosition.latitude, userPosition.longitude],
-        [selectedTombe.latitude, selectedTombe.longitude],
-      ],
-      {
+    if (safeWaypoints.length >= 2) {
+      L.polyline(safeWaypoints, {
         color: '#14532D',
-        weight: 4,
-        dashArray: '8 8',
-        opacity: 0.9,
-      },
-    );
-    directLine.addTo(routeGroup);
+        weight: 4.5,
+        dashArray: '8 6',
+        opacity: 0.92,
+      }).addTo(routeGroup);
+    }
+
+    if (
+      computedRoute.accessPoint &&
+      isValidLatLng(computedRoute.accessPoint.lat, computedRoute.accessPoint.lng)
+    ) {
+      const ap = computedRoute.accessPoint;
+      const apName = lang === 'ar' ? ap.labelAr : ap.labelFr;
+      L.circleMarker([ap.lat, ap.lng], {
+        radius: 9,
+        color: '#FFFFFF',
+        weight: 2.5,
+        fillColor: '#0F766E',
+        fillOpacity: 0.95,
+      })
+        .bindTooltip(
+          `<strong>${escapePopupHtml(t('guidancePriorityAccess'))}</strong><br/>${escapePopupHtml(apName)}`,
+          { direction: 'top', offset: [0, -10] },
+        )
+        .addTo(routeGroup);
+    }
 
     const guidanceKey = `${selectedTombe.id}`;
     if (hasFittedGuidanceRef.current !== guidanceKey) {
@@ -1058,9 +1174,19 @@ export function CemeteryMap({
       safeFitBounds(map, bounds, { padding: [64, 64], maxZoom: 19 });
     }
 
-    if (straightDist > 40 && straightDist < 50000 && navigator.onLine) {
+    const straightDist = haversineMeters(
+      userPosition.latitude,
+      userPosition.longitude,
+      selectedTombe.latitude,
+      selectedTombe.longitude,
+    );
+
+    // Only query external street OSRM when visitor is outside (> 400m away), then hand off to internal obstacle-free path
+    if (straightDist > 400 && straightDist < 50000 && navigator.onLine) {
       const controller = new AbortController();
-      const url = `https://router.project-osrm.org/route/v1/foot/${userPosition.longitude},${userPosition.latitude};${selectedTombe.longitude},${selectedTombe.latitude}?overview=full&geometries=geojson`;
+      const targetLat = computedRoute.accessPoint?.lat ?? selectedTombe.latitude;
+      const targetLng = computedRoute.accessPoint?.lng ?? selectedTombe.longitude;
+      const url = `https://router.project-osrm.org/route/v1/foot/${userPosition.longitude},${userPosition.latitude};${targetLng},${targetLat}?overview=full&geometries=geojson`;
       fetch(url, { signal: controller.signal })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
@@ -1078,23 +1204,31 @@ export function CemeteryMap({
             opacity: 0.92,
           }).addTo(routeGroup);
           const lastPoint = latLngs[latLngs.length - 1];
-          L.polyline([lastPoint, [selectedTombe.latitude, selectedTombe.longitude]], {
+          const internalLeg: [number, number][] = [
+            lastPoint,
+            ...(computedRoute.accessPoint &&
+            isValidLatLng(computedRoute.accessPoint.lat, computedRoute.accessPoint.lng)
+              ? ([[computedRoute.accessPoint.lat, computedRoute.accessPoint.lng]] as [number, number][])
+              : []),
+            [selectedTombe.latitude, selectedTombe.longitude],
+          ];
+          L.polyline(internalLeg, {
             color: '#14532D',
-            weight: 3.5,
+            weight: 4,
             dashArray: '6 6',
-            opacity: 0.85,
+            opacity: 0.9,
           }).addTo(routeGroup);
           if (typeof route.distance === 'number') {
             setRouteDistanceMeters(route.distance);
           }
         })
         .catch(() => {
-          // Keep clean direct footpath guide when offline or unreachable
+          // Keep clean obstacle-aware internal footpath guide when offline or unreachable
         });
 
       return () => controller.abort();
     }
-  }, [guidanceActive, selectedTombe, userPosition, contributeMode]);
+  }, [guidanceActive, selectedTombe, userPosition, contributeMode, landmarks, alleys, lang, t]);
 
   const handleRecenter = () => {
     safeFlyTo(mapRef.current, CEMETERY_CENTER, CEMETERY_DEFAULT_ZOOM, { duration: 0.5 });
@@ -1431,9 +1565,30 @@ export function CemeteryMap({
                 <Navigation className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{t('guidanceActiveTitle')}</span>
               </div>
-              <p className="text-sm font-semibold text-[#18181B] truncate mt-0.5">
-                {selectedTombe.nom} {selectedTombe.prenom} · {formatZone(selectedTombe.carre)}
-              </p>
+              {(() => {
+                const selectedParts = getBilingualDisplayParts(selectedTombe);
+                return (
+                  <>
+                    <p
+                      dir={selectedParts.primaryLine.dir}
+                      lang={selectedParts.primaryLine.lang}
+                      className="text-sm font-semibold text-[#18181B] truncate mt-0.5"
+                    >
+                      {selectedParts.primaryLine.prenom} {selectedParts.primaryLine.nom} ·{' '}
+                      {formatZone(selectedTombe.carre)}
+                    </p>
+                    {selectedParts.secondaryLine && (
+                      <p
+                        dir={selectedParts.secondaryLine.dir}
+                        lang={selectedParts.secondaryLine.lang}
+                        className="text-[11px] font-medium text-[#52525B] truncate"
+                      >
+                        {selectedParts.secondaryLine.prenom} {selectedParts.secondaryLine.nom}
+                      </p>
+                    )}
+                  </>
+                );
+              })()}
             </div>
             <button
               type="button"
@@ -1476,7 +1631,7 @@ export function CemeteryMap({
           )}
 
           <p className="mt-2 pt-2 border-t border-[#EFECE6] text-[11px] text-[#27272A] leading-relaxed">
-            {buildLandmarkGuidance(selectedTombe, lang, landmarks).instructionText}
+            {buildLandmarkGuidance(selectedTombe, lang, landmarks, alleys).instructionText}
           </p>
 
           <div className="mt-2.5 flex items-center gap-2">

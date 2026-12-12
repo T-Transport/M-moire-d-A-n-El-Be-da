@@ -18,6 +18,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  CemeteryAlley,
   CemeteryLandmark,
   ConfirmationNotice,
   GpsPosition,
@@ -40,6 +41,8 @@ import {
   saveProche,
 } from '../lib/favorites.ts';
 import { useI18n } from '../lib/i18n.tsx';
+import { getBilingualDisplayParts } from '../lib/phonetic.ts';
+import { ArabicAssistInput } from './ArabicAssistInput.tsx';
 import { CemeteryMap } from './CemeteryMap.tsx';
 import { DeceasedDetailCard } from './DeceasedDetailCard.tsx';
 import { OfflineMapExportModal } from './OfflineMapExportModal.tsx';
@@ -48,6 +51,7 @@ import { QuickContributePanel, type DraftPin } from './QuickContributePanel.tsx'
 interface PublicExplorerProps {
   tombes: Tombe[];
   landmarks?: CemeteryLandmark[];
+  alleys?: CemeteryAlley[];
   matchingZones: MatchingZone[];
   searchTotalMatches?: number;
   searchTruncated?: boolean;
@@ -67,6 +71,7 @@ interface PublicExplorerProps {
 export function PublicExplorer({
   tombes,
   landmarks,
+  alleys,
   matchingZones,
   searchTotalMatches = 0,
   searchTruncated = false,
@@ -166,13 +171,15 @@ export function PublicExplorer({
 
   const handleToggleFavorite = useCallback(
     (tombe: Tombe) => {
+      const parts = getBilingualDisplayParts(tombe);
+      const displayName = `${parts.primaryLine.prenom} ${parts.primaryLine.nom}`.trim();
       if (savedProcheIds.has(tombe.id)) {
         const next = removeProche(tombe.id);
         setSavedProches(next);
         onNotify({
           kind: 'success',
           title: lang === 'ar' ? 'تمت الإزالة من أقاربي المحفوظين' : 'Retiré de Mes proches',
-          message: `${tombe.nom} ${tombe.prenom} (${formatZone(tombe.carre)})`,
+          message: `${displayName} (${formatZone(tombe.carre)})`,
         });
         return;
       }
@@ -189,7 +196,7 @@ export function PublicExplorer({
         onNotify({
           kind: 'success',
           title: lang === 'ar' ? 'تم الحفظ في أقاربي المحفوظين' : 'Enregistré dans Mes proches',
-          message: `${tombe.nom} ${tombe.prenom} · ${formatZone(tombe.carre)} (${res.list.length}/${MAX_SAVED_PROCHES})`,
+          message: `${displayName} · ${formatZone(tombe.carre)} (${res.list.length}/${MAX_SAVED_PROCHES})`,
         });
       }
     },
@@ -476,6 +483,20 @@ export function PublicExplorer({
     );
   }, [lang, t]);
 
+  const handleUpdateDraftPin = useCallback(
+    (pin: DraftPin) => {
+      const detected = detectCemeteryLocation(pin.lat, pin.lng);
+      if (!detected.insideCemetery) {
+        setGuidanceError(t('outsideCemeteryBlocked'));
+        return;
+      }
+      setGuidanceError(null);
+      setDraftPin(pin);
+      setSpotlightCarre(detected.carre);
+    },
+    [t],
+  );
+
   const userDetectedZone = useMemo(
     () => (userPosition ? detectCemeteryLocation(userPosition.latitude, userPosition.longitude) : null),
     [userPosition],
@@ -560,6 +581,7 @@ export function PublicExplorer({
                   setTargetUnnamedTombe(null);
                 }}
                 onUseGps={handleUseGpsForDraft}
+                onUpdateDraftPin={handleUpdateDraftPin}
                 gpsLoading={locatingUser}
                 gpsError={guidanceError}
                 onCancel={handleCancelContributeMode}
@@ -609,24 +631,19 @@ export function PublicExplorer({
                       >
                         {t('surnameLabel')}
                       </label>
-                      <div className="relative">
-                        <Search
-                          className="w-4 h-4 text-[#52525B] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                          aria-hidden="true"
-                        />
-                        <input
-                          id="search-surname"
-                          type="search"
-                          value={nomInput}
-                          onChange={(e) => {
-                            setNomInput(e.target.value);
-                            if (validationError) setValidationError(null);
-                          }}
-                          placeholder={t('surnamePlaceholder')}
-                          autoComplete="family-name"
-                          className="w-full min-h-[42px] ps-9 pe-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] placeholder:text-[#71717A] focus:outline-none focus:border-[#14532D] focus:bg-white transition-colors"
-                        />
-                      </div>
+                      <ArabicAssistInput
+                        id="search-surname"
+                        value={nomInput}
+                        onChange={(val) => {
+                          setNomInput(val);
+                          if (validationError) setValidationError(null);
+                        }}
+                        placeholder={t('surnamePlaceholder')}
+                        autoComplete="family-name"
+                        inputMode="search"
+                        startIcon={<Search className="w-4 h-4 text-[#52525B]" aria-hidden="true" />}
+                        inputClassName="w-full min-h-[42px] ps-9 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] placeholder:text-[#71717A] focus:outline-none focus:border-[#14532D] focus:bg-white transition-colors"
+                      />
                     </div>
 
                     <div>
@@ -636,14 +653,14 @@ export function PublicExplorer({
                       >
                         {t('firstNameLabel')}
                       </label>
-                      <input
+                      <ArabicAssistInput
                         id="search-firstname"
-                        type="text"
                         value={prenomInput}
-                        onChange={(e) => setPrenomInput(e.target.value)}
+                        onChange={setPrenomInput}
                         placeholder={t('firstNamePlaceholder')}
                         autoComplete="given-name"
-                        className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] placeholder:text-[#71717A] focus:outline-none focus:border-[#14532D] focus:bg-white transition-colors"
+                        inputMode="search"
+                        inputClassName="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] placeholder:text-[#71717A] focus:outline-none focus:border-[#14532D] focus:bg-white transition-colors"
                       />
                     </div>
                   </div>
@@ -789,6 +806,7 @@ export function PublicExplorer({
                     <DeceasedDetailCard
                       tombe={selectedTombe}
                       landmarks={landmarks}
+                      alleys={alleys}
                       guidanceActive={guidanceActive}
                       onStartGuidance={startGuidance}
                       onStopGuidance={stopGuidance}
@@ -830,6 +848,7 @@ export function PublicExplorer({
                     <ul className="divide-y divide-[#EFECE6] border border-[#EFECE6] rounded-xl overflow-hidden">
                       {savedProches.map((fav) => {
                         const isSelected = selectedTombe?.id === fav.id;
+                        const favParts = getBilingualDisplayParts(fav);
                         return (
                           <li
                             key={fav.id}
@@ -840,18 +859,49 @@ export function PublicExplorer({
                             <button
                               type="button"
                               onClick={() => handleSelectTombe(fav)}
-                              className="flex-1 min-w-0 text-start px-3 py-2 cursor-pointer"
+                              className="flex-1 min-w-0 text-start px-3 py-2 cursor-pointer space-y-0.5"
                             >
-                              <p className="text-xs font-semibold text-[#18181B] truncate">
-                                {fav.nom} {fav.prenom}
-                                {fav.nomConjoint && (
-                                  <span className="font-normal text-[#52525B]">
-                                    {' '}
-                                    · {t('spouseShortPrefix')}
-                                    {fav.nomConjoint}
-                                  </span>
-                                )}
-                              </p>
+                              {fav.statut === 'non_identifiee' ? (
+                                <p className="text-xs font-semibold text-[#18181B] truncate">
+                                  {t('unnamedTombTitle')}
+                                </p>
+                              ) : (
+                                <>
+                                  <p
+                                    dir={favParts.primaryLine.dir}
+                                    lang={favParts.primaryLine.lang}
+                                    className="text-xs font-semibold text-[#18181B] truncate"
+                                  >
+                                    {favParts.primaryLine.prenom} {favParts.primaryLine.nom}
+                                    {favParts.primaryLine.nomConjoint && (
+                                      <span className="font-normal text-[#52525B]">
+                                        {' '}
+                                        ({favParts.primaryLine.lang === 'ar' ? 'زوجة' : 'épouse'}{' '}
+                                        <strong className="font-semibold text-[#18181B]">
+                                          {favParts.primaryLine.nomConjoint}
+                                        </strong>
+                                        )
+                                      </span>
+                                    )}
+                                  </p>
+                                  {favParts.secondaryLine && (
+                                    <p
+                                      dir={favParts.secondaryLine.dir}
+                                      lang={favParts.secondaryLine.lang}
+                                      className="text-[11px] font-medium text-[#52525B] truncate"
+                                    >
+                                      {favParts.secondaryLine.prenom} {favParts.secondaryLine.nom}
+                                      {favParts.secondaryLine.nomConjoint && (
+                                        <span className="font-normal">
+                                          {' '}
+                                          ({favParts.secondaryLine.lang === 'ar' ? 'زوجة' : 'épouse'}{' '}
+                                          {favParts.secondaryLine.nomConjoint})
+                                        </span>
+                                      )}
+                                    </p>
+                                  )}
+                                </>
+                              )}
                               <p className="text-[11px] text-[#52525B] truncate">
                                 {formatZone(fav.carre)} · {formatZone(fav.regionCarre)}
                               </p>
@@ -1047,6 +1097,7 @@ export function PublicExplorer({
                                     ? `${birthYear} – ${deathYear}`
                                     : '';
 
+                        const bilingualParts = getBilingualDisplayParts(tombe);
                         return (
                           <li key={tombe.id}>
                             <button
@@ -1057,20 +1108,57 @@ export function PublicExplorer({
                               }`}
                             >
                               <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-semibold text-[15px] text-[#18181B] truncate">
-                                    {tombe.statut === 'non_identifiee'
-                                      ? t('unnamedTombTitle')
-                                      : `${tombe.nom} ${tombe.prenom}`}
-                                  </span>
-                                </div>
-                                {tombe.statut !== 'non_identifiee' && tombe.nomConjoint && (
-                                  <p className="mt-0.5 text-xs text-[#52525B] truncate">
-                                    <span>{t('spouseBadgePrefix')}</span>
-                                    <span className="font-semibold text-[#27272A]">
-                                      {tombe.nomConjoint}
+                                {tombe.statut === 'non_identifiee' ? (
+                                  <div className="font-semibold text-[15px] text-[#18181B]">
+                                    {t('unnamedTombTitle')}
+                                  </div>
+                                ) : (
+                                  <div className="space-y-0.5 min-w-0">
+                                    <div
+                                      dir={bilingualParts.primaryLine.dir}
+                                      lang={bilingualParts.primaryLine.lang}
+                                      className="text-[15px] text-[#18181B] leading-snug"
+                                    >
+                                      <strong className="font-semibold">
+                                        {bilingualParts.primaryLine.prenom} {bilingualParts.primaryLine.nom}
+                                      </strong>
+                                      {bilingualParts.primaryLine.nomConjoint && (
+                                        <>
+                                          {' '}
+                                          <span className="text-xs font-normal text-[#52525B]">
+                                            ({bilingualParts.primaryLine.lang === 'ar' ? 'زوجة' : 'épouse'}{' '}
+                                            <strong className="font-semibold text-[#18181B]">
+                                              {bilingualParts.primaryLine.nomConjoint}
+                                            </strong>
+                                            )
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                    {bilingualParts.secondaryLine && (
+                                      <p
+                                        dir={bilingualParts.secondaryLine.dir}
+                                        lang={bilingualParts.secondaryLine.lang}
+                                        className="text-xs font-medium text-[#52525B] truncate"
+                                      >
+                                        {bilingualParts.secondaryLine.prenom} {bilingualParts.secondaryLine.nom}
+                                        {bilingualParts.secondaryLine.nomConjoint && (
+                                          <span className="font-normal">
+                                            {' '}
+                                            ({bilingualParts.secondaryLine.lang === 'ar' ? 'زوجة' : 'épouse'}{' '}
+                                            {bilingualParts.secondaryLine.nomConjoint})
+                                          </span>
+                                        )}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                                {tombe.statut !== 'non_identifiee' && tombe.matchedViaSpouse && (
+                                  <div className="mt-1">
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#14532D]/25 bg-[#14532D]/[0.07] text-[#14532D] text-[11px] font-medium">
+                                      {t('matchedViaSpouseBadge')}
                                     </span>
-                                  </p>
+                                  </div>
                                 )}
                                 {dateDetailLabel && (
                                   <p className="mt-0.5 text-xs font-medium text-[#14532D] tabular-nums">
@@ -1134,6 +1222,7 @@ export function PublicExplorer({
           <CemeteryMap
             tombes={mapTombes}
             landmarks={landmarks}
+            alleys={alleys}
             unnamedInSpotlight={unnamedInSpotlight}
             matchingZones={matchingZones}
             selectedTombe={selectedTombe}
@@ -1182,6 +1271,7 @@ export function PublicExplorer({
                   setMobileDraftFormOpen(false);
                 }}
                 onUseGps={handleUseGpsForDraft}
+                onUpdateDraftPin={handleUpdateDraftPin}
                 gpsLoading={locatingUser}
                 gpsError={guidanceError}
                 onAdjustPinOnMobile={() => setMobileDraftFormOpen(false)}
@@ -1207,6 +1297,7 @@ export function PublicExplorer({
               <DeceasedDetailCard
                 tombe={selectedTombe}
                 landmarks={landmarks}
+                alleys={alleys}
                 guidanceActive={guidanceActive}
                 onStartGuidance={startGuidance}
                 onStopGuidance={stopGuidance}
@@ -1240,7 +1331,10 @@ export function PublicExplorer({
           exportTargetTombe
             ? exportTargetTombe.statut === 'non_identifiee'
               ? exportTargetTombe.carre
-              : `${exportTargetTombe.nom} ${exportTargetTombe.prenom}`.trim()
+              : (() => {
+                  const p = getBilingualDisplayParts(exportTargetTombe).primaryLine;
+                  return `${p.prenom} ${p.nom}`.trim();
+                })()
             : [nomInput.trim(), prenomInput.trim()].filter(Boolean).join(' ')
         }
         tombes={exportTargetTombe ? [exportTargetTombe] : displayedTombes}

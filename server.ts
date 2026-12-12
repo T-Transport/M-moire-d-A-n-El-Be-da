@@ -50,12 +50,15 @@ import {
   runKeepAliveSyncNow,
   startSupabaseKeepAliveBot,
 } from './src/lib/supabaseKeepAliveBot.ts';
+import { hasArabicScript, phoneticMatches } from './src/lib/phonetic.ts';
 import {
   createLandmark,
   deleteLandmarkById,
   isAllowedLandmarkKind,
+  listAlleysWithStatus,
   listLandmarks,
   resetLandmarksToDefaults,
+  setAlleyPracticable,
   updateLandmarkById,
 } from './src/lib/landmarksStore.ts';
 import type { AdminMessageMotif, Tombe, TrashReason } from './src/types.ts';
@@ -110,11 +113,32 @@ function detectPotentialDuplicates(rows: Tombe[]) {
     for (let j = i + 1; j < candidates.length; j++) {
       const a = candidates[i];
       const b = candidates[j];
-      const bothNamed = a.statut !== 'non_identifiee' && b.statut !== 'non_identifiee';
-      const sameName =
-        bothNamed &&
-        normalizeName(a.nom) === normalizeName(b.nom) &&
-        normalizeName(a.prenom) === normalizeName(b.prenom);
+      const aNoms = [a.nom, a.nomFr, a.nomAr].filter((x): x is string => Boolean(x && x.trim()));
+      const bNoms = [b.nom, b.nomFr, b.nomAr].filter((x): x is string => Boolean(x && x.trim()));
+      const aPrenoms = [a.prenom, a.prenomFr, a.prenomAr].filter((x): x is string => Boolean(x && x.trim()));
+      const bPrenoms = [b.prenom, b.prenomFr, b.prenomAr].filter((x): x is string => Boolean(x && x.trim()));
+      const sameNom = aNoms.some((na) =>
+        bNoms.some((nb) => {
+          const normA = normalizeName(na);
+          const normB = normalizeName(nb);
+          return (normA && normB && normA === normB) || phoneticMatches(na, nb);
+        }),
+      );
+      const samePrenom = aPrenoms.some((pa) =>
+        bPrenoms.some((pb) => {
+          const normA = normalizeName(pa);
+          const normB = normalizeName(pb);
+          return (normA && normB && normA === normB) || phoneticMatches(pa, pb);
+        }),
+      );
+      const bothNamed =
+        a.statut !== 'non_identifiee' &&
+        b.statut !== 'non_identifiee' &&
+        aNoms.length > 0 &&
+        bNoms.length > 0 &&
+        aPrenoms.length > 0 &&
+        bPrenoms.length > 0;
+      const sameName = bothNamed && sameNom && samePrenom;
       const dist = haversineMeters(a.latitude, a.longitude, b.latitude, b.longitude);
 
       // Birth & death dates are the key distinguishing factor: homonyms with distinct dates are NOT duplicates
@@ -256,18 +280,18 @@ async function startServer() {
       res.status(400).send('Invalid tile coordinates');
       return;
     }
-    const landmarks = await listLandmarks();
-    const svg = renderSelfHostedCemeteryTileSvg(z, x, y, landmarks);
+    const [landmarks, alleys] = await Promise.all([listLandmarks(), listAlleysWithStatus()]);
+    const svg = renderSelfHostedCemeteryTileSvg(z, x, y, landmarks, alleys);
     res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.send(svg);
   });
 
-  // Public API: Calibrated cemetery landmarks (entrances, mosque, water points, parkings)
+  // Public API: Calibrated cemetery landmarks & practicable alleys status
   app.get('/api/landmarks', async (_req, res) => {
     try {
-      const landmarks = await listLandmarks();
-      res.json({ landmarks });
+      const [landmarks, alleys] = await Promise.all([listLandmarks(), listAlleysWithStatus()]);
+      res.json({ landmarks, alleys });
     } catch (error: unknown) {
       console.error('GET /api/landmarks failed:', error);
       res.status(500).json({ error: 'Impossible de charger les repères du cimetière.' });
@@ -427,12 +451,22 @@ async function startServer() {
         nom,
         prenom,
         nomConjoint,
+        nomFr,
+        nomAr,
+        prenomFr,
+        prenomAr,
+        nomConjointFr,
+        nomConjointAr,
+        notesFr,
+        notesAr,
+        langueReference,
         dateNaissance,
         dateDeces,
         carre,
         regionCarre,
         latitude,
         longitude,
+        gpsAccuracy,
         notes,
         nonIdentifiee,
         cibleTombeId,
@@ -440,12 +474,28 @@ async function startServer() {
 
       const isUnnamed = Boolean(nonIdentifiee);
 
+      const safeNom = sanitizeText(nom, 100);
+      const safePrenom = sanitizeText(prenom, 100);
+      const safeNomFr = sanitizeText(nomFr, 100);
+      const safeNomAr = sanitizeText(nomAr, 100);
+      const safePrenomFr = sanitizeText(prenomFr, 100);
+      const safePrenomAr = sanitizeText(prenomAr, 100);
+      const safeConjointFr = sanitizeText(nomConjointFr, 100);
+      const safeConjointAr = sanitizeText(nomConjointAr, 100);
+      const safeNotesFr = sanitizeText(notesFr, 400);
+      const safeNotesAr = sanitizeText(notesAr, 400);
+
+      const hasValidNom =
+        safeNom.length >= 2 || safeNomFr.length >= 2 || safeNomAr.length >= 2;
+      const hasValidPrenom =
+        safePrenom.length >= 2 || safePrenomFr.length >= 2 || safePrenomAr.length >= 2;
+
       if (!isUnnamed) {
-        if (typeof nom !== 'string' || nom.trim().length < 2 || nom.trim().length > 100) {
+        if (!hasValidNom) {
           res.status(400).json({ error: 'Le nom de famille est requis (2 à 100 caractères).' });
           return;
         }
-        if (typeof prenom !== 'string' || prenom.trim().length < 2 || prenom.trim().length > 100) {
+        if (!hasValidPrenom) {
           res.status(400).json({ error: 'Le prénom est requis (2 à 100 caractères).' });
           return;
         }
@@ -457,6 +507,15 @@ async function startServer() {
         res.status(400).json({ error: 'Coordonnées GPS invalides.' });
         return;
       }
+
+      const parsedAcc =
+        gpsAccuracy !== undefined && gpsAccuracy !== null && gpsAccuracy !== ''
+          ? Number(gpsAccuracy)
+          : Number.NaN;
+      const safeGpsAccuracy =
+        Number.isFinite(parsedAcc) && parsedAcc >= 0 && parsedAcc <= 5000
+          ? Math.round(parsedAcc * 10) / 10
+          : null;
 
       // Enforce Cimetière d'Aïn El Beïda geographic perimeter (25 m border GPS tolerance)
       const detectedGeo = detectCemeteryLocation(lat, lng);
@@ -502,17 +561,40 @@ async function startServer() {
           ? sanitizeText(nomConjoint, 100)
           : null;
 
+      const inferredRefLang: 'fr' | 'ar' =
+        langueReference === 'ar' || langueReference === 'fr'
+          ? langueReference
+          : safeNomAr && !safeNomFr
+            ? 'ar'
+            : hasArabicScript(safeNom)
+              ? 'ar'
+              : 'fr';
+
       // Photo uploads are permanently disabled across the application
       const result = await createCollaborativeTombe({
-        nom: typeof nom === 'string' ? sanitizeText(nom, 100) : '',
-        prenom: typeof prenom === 'string' ? sanitizeText(prenom, 100) : '',
+        nom: safeNom || (inferredRefLang === 'ar' ? safeNomAr : safeNomFr) || safeNomFr || safeNomAr,
+        prenom:
+          safePrenom ||
+          (inferredRefLang === 'ar' ? safePrenomAr : safePrenomFr) ||
+          safePrenomFr ||
+          safePrenomAr,
         nomConjoint: safeConjoint,
+        nomFr: safeNomFr || null,
+        nomAr: safeNomAr || null,
+        prenomFr: safePrenomFr || null,
+        prenomAr: safePrenomAr || null,
+        nomConjointFr: safeConjointFr || null,
+        nomConjointAr: safeConjointAr || null,
+        notesFr: safeNotesFr || null,
+        notesAr: safeNotesAr || null,
+        langueReference: inferredRefLang,
         dateNaissance: dateNaissance || null,
         dateDeces: dateDeces || null,
         carre: sanitizeText(effectiveCarre, 80),
         regionCarre: sanitizeText(effectiveRegion, 120),
         latitude: lat,
         longitude: lng,
+        gpsAccuracy: safeGpsAccuracy,
         photoUrl: null,
         notes: safeNotes,
         nonIdentifiee: isUnnamed,
@@ -736,10 +818,21 @@ async function startServer() {
   // Protected Admin API: Add a ground-truth cemetery landmark (calibrated on Satellite map)
   app.post('/api/admin/landmarks', async (req: AuthRequest, res) => {
     try {
-      const { kind, nameFr, nameAr, descriptionFr, descriptionAr, latitude, longitude } =
-        req.body ?? {};
+      const {
+        kind,
+        nameFr,
+        nameAr,
+        descriptionFr,
+        descriptionAr,
+        latitude,
+        longitude,
+        estPraticable,
+      } = req.body ?? {};
       if (!isAllowedLandmarkKind(kind)) {
-        res.status(400).json({ error: 'Type de repère invalide (gate, mosque, water, parking).' });
+        res.status(400).json({
+          error:
+            'Type de repère invalide (gate, mosque, water, parking, pedestrian_access, alley).',
+        });
         return;
       }
       const safeNameFr = sanitizeText(nameFr, 120);
@@ -757,6 +850,7 @@ async function startServer() {
         descriptionAr: sanitizeText(descriptionAr, 240),
         latitude: lat,
         longitude: lng,
+        estPraticable: estPraticable !== undefined ? Boolean(estPraticable) : true,
       });
       await recordAdminAudit({
         action: 'reperes_modifies',
@@ -778,7 +872,7 @@ async function startServer() {
     }
   });
 
-  // Protected Admin API: Recalibrate / rename an existing cemetery landmark
+  // Protected Admin API: Recalibrate / rename / toggle praticability of an existing cemetery landmark
   app.patch('/api/admin/landmarks/:id', async (req: AuthRequest, res) => {
     try {
       const id = sanitizeText(req.params.id, 80);
@@ -818,6 +912,9 @@ async function startServer() {
       if (body.longitude !== undefined) {
         patch.longitude = Number(body.longitude);
       }
+      if (body.estPraticable !== undefined) {
+        patch.estPraticable = Boolean(body.estPraticable);
+      }
 
       const updated = await updateLandmarkById(id, patch);
       if (!updated) {
@@ -826,7 +923,7 @@ async function startServer() {
       }
       await recordAdminAudit({
         action: 'reperes_modifies',
-        summary: `Repère recalibré : ${updated.nameFr} (${updated.latitude.toFixed(6)}, ${updated.longitude.toFixed(6)})`,
+        summary: `Repère mis à jour : ${updated.nameFr} (${updated.estPraticable === false ? 'Fermé / Obstacle' : 'Praticable'})`,
         adminEmail: req.user?.email ?? 'admin',
         targetId: updated.id,
         targetLabel: updated.nameFr,
@@ -841,6 +938,41 @@ async function startServer() {
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'Impossible de mettre à jour ce repère.';
       res.status(400).json({ error: msg });
+    }
+  });
+
+  // Protected Admin API: Toggle alley practicability status (Praticable <-> Fermée / Obstacle)
+  app.patch('/api/admin/alleys/:id', async (req: AuthRequest, res) => {
+    try {
+      const id = sanitizeText(req.params.id, 80);
+      if (!id) {
+        res.status(400).json({ error: 'Identifiant d’allée invalide.' });
+        return;
+      }
+      const estPraticable = Boolean(req.body?.estPraticable);
+      const updated = await setAlleyPracticable(id, estPraticable);
+      if (!updated) {
+        res.status(404).json({ error: 'Allée introuvable.' });
+        return;
+      }
+      await recordAdminAudit({
+        action: 'reperes_modifies',
+        summary: `État d’allée modifié : ${updated.nameFr} → ${estPraticable ? 'Praticable' : 'Fermée / Obstacle'}`,
+        adminEmail: req.user?.email ?? 'admin',
+        targetId: updated.id,
+        targetLabel: updated.nameFr,
+      });
+      broadcastRealtime({
+        type: 'landmarks_updated',
+        action: 'alley_status',
+        id: updated.id,
+        estPraticable,
+        timestamp: new Date().toISOString(),
+      });
+      res.json({ alley: updated });
+    } catch (error: unknown) {
+      console.error('PATCH /api/admin/alleys/:id failed:', error);
+      res.status(500).json({ error: 'Impossible de modifier l’état de cette allée.' });
     }
   });
 
@@ -881,6 +1013,7 @@ async function startServer() {
   app.post('/api/admin/landmarks/reset', async (req: AuthRequest, res) => {
     try {
       const landmarks = await resetLandmarksToDefaults();
+      const alleys = await listAlleysWithStatus();
       await recordAdminAudit({
         action: 'reperes_modifies',
         summary: `Repères réinitialisés sur les coordonnées officielles OpenStreetMap (${landmarks.length} repères).`,
@@ -891,7 +1024,7 @@ async function startServer() {
         action: 'reset',
         timestamp: new Date().toISOString(),
       });
-      res.json({ landmarks });
+      res.json({ landmarks, alleys });
     } catch (error: unknown) {
       console.error('POST /api/admin/landmarks/reset failed:', error);
       res.status(500).json({ error: 'Impossible de réinitialiser les repères.' });
@@ -1089,20 +1222,75 @@ async function startServer() {
           res.status(400).json({ error: 'Le nom doit contenir au moins 2 caractères.' });
           return;
         }
-        patch.nom = body.nom;
+        patch.nom = sanitizeText(body.nom, 100);
       }
       if (body.prenom !== undefined) {
         if (typeof body.prenom !== 'string' || body.prenom.trim().length < 2) {
           res.status(400).json({ error: 'Le prénom doit contenir au moins 2 caractères.' });
           return;
         }
-        patch.prenom = body.prenom;
+        patch.prenom = sanitizeText(body.prenom, 100);
       }
       if (body.nomConjoint !== undefined) {
         patch.nomConjoint =
           typeof body.nomConjoint === 'string' && body.nomConjoint.trim().length > 0
-            ? sanitizeText(body.nomConjoint, 100).toUpperCase()
+            ? sanitizeText(body.nomConjoint, 100)
             : null;
+      }
+      if (body.nomFr !== undefined) {
+        patch.nomFr =
+          typeof body.nomFr === 'string' && body.nomFr.trim().length > 0
+            ? sanitizeText(body.nomFr, 100)
+            : null;
+      }
+      if (body.nomAr !== undefined) {
+        patch.nomAr =
+          typeof body.nomAr === 'string' && body.nomAr.trim().length > 0
+            ? sanitizeText(body.nomAr, 100)
+            : null;
+      }
+      if (body.prenomFr !== undefined) {
+        patch.prenomFr =
+          typeof body.prenomFr === 'string' && body.prenomFr.trim().length > 0
+            ? sanitizeText(body.prenomFr, 100)
+            : null;
+      }
+      if (body.prenomAr !== undefined) {
+        patch.prenomAr =
+          typeof body.prenomAr === 'string' && body.prenomAr.trim().length > 0
+            ? sanitizeText(body.prenomAr, 100)
+            : null;
+      }
+      if (body.nomConjointFr !== undefined) {
+        patch.nomConjointFr =
+          typeof body.nomConjointFr === 'string' && body.nomConjointFr.trim().length > 0
+            ? sanitizeText(body.nomConjointFr, 100)
+            : null;
+      }
+      if (body.nomConjointAr !== undefined) {
+        patch.nomConjointAr =
+          typeof body.nomConjointAr === 'string' && body.nomConjointAr.trim().length > 0
+            ? sanitizeText(body.nomConjointAr, 100)
+            : null;
+      }
+      if (body.notesFr !== undefined) {
+        patch.notesFr =
+          typeof body.notesFr === 'string' && body.notesFr.trim().length > 0
+            ? sanitizeText(body.notesFr, 400)
+            : null;
+      }
+      if (body.notesAr !== undefined) {
+        patch.notesAr =
+          typeof body.notesAr === 'string' && body.notesAr.trim().length > 0
+            ? sanitizeText(body.notesAr, 400)
+            : null;
+      }
+      if (body.langueReference !== undefined) {
+        if (body.langueReference !== 'fr' && body.langueReference !== 'ar') {
+          res.status(400).json({ error: 'Langue de référence invalide (fr ou ar).' });
+          return;
+        }
+        patch.langueReference = body.langueReference;
       }
       if (body.carre !== undefined) {
         if (typeof body.carre !== 'string' || body.carre.trim().length < 2) {
@@ -1147,6 +1335,16 @@ async function startServer() {
           return;
         }
         patch.longitude = lng;
+      }
+      if (body.gpsAccuracy !== undefined) {
+        if (body.gpsAccuracy === null || body.gpsAccuracy === '') {
+          patch.gpsAccuracy = null;
+        } else {
+          const acc = Number(body.gpsAccuracy);
+          if (Number.isFinite(acc) && acc >= 0 && acc <= 5000) {
+            patch.gpsAccuracy = Math.round(acc * 10) / 10;
+          }
+        }
       }
       if (body.photoUrl !== undefined) {
         patch.photoUrl = null;

@@ -160,6 +160,55 @@ export const CEMETERY_LANDMARKS: CemeteryLandmark[] = [
     latitude: 35.660905,
     longitude: -0.651882,
     nearCarre: 'Carré 93',
+    estPraticable: true,
+  },
+  {
+    id: 'pa-carre-01',
+    kind: 'pedestrian_access',
+    nameFr: 'Accès piéton carré 01–05 (Nord-Ouest)',
+    nameAr: 'وصول مشاة للمربع 01–05 (الشمال الغربي)',
+    descriptionFr: 'Passage piéton dégagé entre l’allée Nord et les carrés 01 à 05',
+    descriptionAr: 'ممر مشاة مفتوح بين الممر الشمالي والمربعات 01 إلى 05',
+    latitude: 35.662854,
+    longitude: -0.664059,
+    nearCarre: 'Carré 02',
+    estPraticable: true,
+  },
+  {
+    id: 'pa-carre-34',
+    kind: 'pedestrian_access',
+    nameFr: 'Accès piéton carré 34–42 (Centre)',
+    nameAr: 'وصول مشاة للمربع 34–42 (الوسط)',
+    descriptionFr: 'Entrée piétonne centrale praticable depuis la grande allée transversale',
+    descriptionAr: 'مدخل مشاة مركزي سالك انطلاقًا من الممر العرضي الرئيسي',
+    latitude: 35.661696,
+    longitude: -0.66125,
+    nearCarre: 'Carré 34',
+    estPraticable: true,
+  },
+  {
+    id: 'pa-carre-19',
+    kind: 'pedestrian_access',
+    nameFr: 'Accès piéton carré 19–63 (Sud-Ouest)',
+    nameAr: 'وصول مشاة للمربع 19–63 (الجنوب الغربي)',
+    descriptionFr: 'Entrée piétonne au croisement de l’allée Sud et de l’allée Ouest',
+    descriptionAr: 'مدخل مشاة عند تقاطع الممر الجنوبي والممر الغربي',
+    latitude: 35.658991,
+    longitude: -0.663983,
+    nearCarre: 'Carré 19',
+    estPraticable: true,
+  },
+  {
+    id: 'pa-carre-93',
+    kind: 'pedestrian_access',
+    nameFr: 'Accès piéton carré 90–103 (Est)',
+    nameAr: 'وصول مشاة للمربع 90–103 (الشرق)',
+    descriptionFr: 'Entrée piétonne praticable vers les carrés orientaux (90 à 103)',
+    descriptionAr: 'مدخل مشاة سالك نحو المربعات الشرقية (90 إلى 103)',
+    latitude: 35.661047,
+    longitude: -0.654355,
+    nearCarre: 'Carré 93',
+    estPraticable: true,
   },
 ];
 
@@ -172,6 +221,7 @@ export const CEMETERY_ALLEYS: CemeteryAlley[] = [
     id: 'alley-north-wc',
     nameFr: 'Allée Nord (Entrée principale – Centre)',
     nameAr: 'الممر الشمالي (المدخل الرئيسي – الوسط)',
+    estPraticable: true,
     coordinates: [
       [35.66301, -0.665528],
       [35.662978, -0.665228],
@@ -192,6 +242,7 @@ export const CEMETERY_ALLEYS: CemeteryAlley[] = [
     id: 'alley-transverse-wc',
     nameFr: 'Grande allée transversale (Ouest–Centre)',
     nameAr: 'الممر العرضي الرئيسي (غرب–وسط)',
+    estPraticable: true,
     coordinates: [
       [35.662077, -0.666086],
       [35.662009, -0.665366],
@@ -206,6 +257,7 @@ export const CEMETERY_ALLEYS: CemeteryAlley[] = [
     id: 'alley-transverse-ce',
     nameFr: 'Grande allée transversale (Centre–Est)',
     nameAr: 'الممر العرضي الرئيسي (وسط–شرق)',
+    estPraticable: true,
     coordinates: [
       [35.661763, -0.661923],
       [35.661696, -0.66125],
@@ -228,6 +280,7 @@ export const CEMETERY_ALLEYS: CemeteryAlley[] = [
     id: 'alley-east-access',
     nameFr: 'Allée Nord-Est (vers Accès Est)',
     nameAr: 'الممر الشمالي الشرقي (نحو المدخل الشرقي)',
+    estPraticable: true,
     coordinates: [
       [35.662853, -0.655535],
       [35.662637, -0.653487],
@@ -243,6 +296,7 @@ export const CEMETERY_ALLEYS: CemeteryAlley[] = [
     id: 'alley-ns-west',
     nameFr: 'Allée Nord–Sud (Secteur Ouest)',
     nameAr: 'الممر الطولي (القطاع الغربي · شمال–جنوب)',
+    estPraticable: true,
     coordinates: [
       [35.663507, -0.663393],
       [35.662791, -0.66347],
@@ -258,6 +312,7 @@ export const CEMETERY_ALLEYS: CemeteryAlley[] = [
     id: 'alley-ns-center',
     nameFr: 'Allée Nord–Sud (Secteur Centre)',
     nameAr: 'الممر الطولي الأوسط (شمال–جنوب)',
+    estPraticable: true,
     coordinates: [
       [35.663411, -0.661666],
       [35.662613, -0.661796],
@@ -276,6 +331,7 @@ export const CEMETERY_ALLEYS: CemeteryAlley[] = [
     id: 'alley-south-wc',
     nameFr: 'Allée Sud (Ouest–Centre)',
     nameAr: 'الممر الجنوبي (غرب–وسط)',
+    estPraticable: true,
     coordinates: [
       [35.658425, -0.667878],
       [35.658346, -0.667277],
@@ -332,6 +388,22 @@ export const LANDMARK_KIND_META: Record<
     color: '#334155',
     badge: 'P',
   },
+  pedestrian_access: {
+    labelFr: 'Accès piéton carré',
+    labelAr: 'وصول مشاة للمربع',
+    shortFr: 'Accès piéton',
+    shortAr: 'ممر مشاة',
+    color: '#0F766E',
+    badge: 'A',
+  },
+  alley: {
+    labelFr: 'Allée / Passage',
+    labelAr: 'ممر / طريق',
+    shortFr: 'Allée',
+    shortAr: 'ممر',
+    color: '#059669',
+    badge: 'L',
+  },
 };
 
 export function getShortLandmarkLabel(lm: CemeteryLandmark, lang: 'fr' | 'ar'): string {
@@ -342,21 +414,24 @@ export function getShortLandmarkLabel(lm: CemeteryLandmark, lang: 'fr' | 'ar'): 
     const part = full.split('—')[1]?.trim();
     return part ? (lang === 'ar' ? `ماء · ${part}` : `Eau · ${part}`) : LANDMARK_KIND_META.water.shortFr;
   }
+  if (lm.kind === 'pedestrian_access') {
+    return lang === 'ar' ? `مشاة · ${lm.nearCarre}` : `Accès · ${lm.nearCarre}`;
+  }
   return full.slice(0, 21).trimEnd() + '…';
 }
 
 /**
- * Computes exact point-to-segment distance in meters using local equirectangular projection
- * (sub-meter precision across the 1.6 km cemetery span).
+ * Computes exact point-to-segment distance and closest projection point in meters
+ * using local equirectangular projection (sub-meter precision across the 1.6 km cemetery span).
  */
-function distancePointToSegmentMeters(
+function closestPointOnSegment(
   pLat: number,
   pLng: number,
   aLat: number,
   aLng: number,
   bLat: number,
   bLng: number,
-): number {
+): { lat: number; lng: number; distanceMeters: number } {
   const cosLat = Math.cos((pLat * Math.PI) / 180);
   const ax = (aLng - pLng) * cosLat;
   const ay = aLat - pLat;
@@ -367,24 +442,42 @@ function distancePointToSegmentMeters(
   const dy = by - ay;
   const lenSq = dx * dx + dy * dy;
   if (lenSq < 1e-14) {
-    return haversineMeters(pLat, pLng, aLat, aLng);
+    return { lat: aLat, lng: aLng, distanceMeters: haversineMeters(pLat, pLng, aLat, aLng) };
   }
   const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
   const projLat = aLat + t * (bLat - aLat);
   const projLng = aLng + t * (bLng - aLng);
-  return haversineMeters(pLat, pLng, projLat, projLng);
+  return {
+    lat: projLat,
+    lng: projLng,
+    distanceMeters: haversineMeters(pLat, pLng, projLat, projLng),
+  };
 }
 
-function distancePointToPolylineMeters(
+function closestPointOnPolyline(
   lat: number,
   lng: number,
   coords: [number, number][],
-): number {
-  if (coords.length === 0) return Infinity;
-  if (coords.length === 1) return haversineMeters(lat, lng, coords[0][0], coords[0][1]);
-  let best = Infinity;
+): { lat: number; lng: number; distanceMeters: number; segmentIndex: number } {
+  if (coords.length === 0) {
+    return { lat, lng, distanceMeters: Infinity, segmentIndex: 0 };
+  }
+  if (coords.length === 1) {
+    return {
+      lat: coords[0][0],
+      lng: coords[0][1],
+      distanceMeters: haversineMeters(lat, lng, coords[0][0], coords[0][1]),
+      segmentIndex: 0,
+    };
+  }
+  let best = {
+    lat: coords[0][0],
+    lng: coords[0][1],
+    distanceMeters: Infinity,
+    segmentIndex: 0,
+  };
   for (let i = 0; i < coords.length - 1; i++) {
-    const d = distancePointToSegmentMeters(
+    const pt = closestPointOnSegment(
       lat,
       lng,
       coords[i][0],
@@ -392,9 +485,19 @@ function distancePointToPolylineMeters(
       coords[i + 1][0],
       coords[i + 1][1],
     );
-    if (d < best) best = d;
+    if (pt.distanceMeters < best.distanceMeters) {
+      best = { ...pt, segmentIndex: i };
+    }
   }
   return best;
+}
+
+export function distancePointToPolylineMeters(
+  lat: number,
+  lng: number,
+  coords: [number, number][],
+): number {
+  return closestPointOnPolyline(lat, lng, coords).distanceMeters;
 }
 
 export interface LandmarkGuidanceSummary {
@@ -402,25 +505,32 @@ export interface LandmarkGuidanceSummary {
   gateDistanceMeters: number;
   nearestWaterOrMosque: CemeteryLandmark;
   landmarkDistanceMeters: number;
+  nearestPedestrianAccess: CemeteryLandmark | null;
+  pedestrianAccessDistanceMeters: number | null;
   suggestedAlley: CemeteryAlley;
   alleyDistanceMeters: number;
+  closedAlleysAvoided: number;
   instructionText: string;
 }
 
 /**
  * Generates plain, senior-friendly step-by-step orientation instructions
- * combining the exact nearest entrance, closest real internal OSM avenue (segment distance),
- * target Carré, and closest water/mosque landmark.
+ * prioritizing open 'pedestrian_access' points and practicable alleys around the 103 Carrés,
+ * while strictly avoiding any alley or landmark marked estPraticable === false.
  */
 export function buildLandmarkGuidance(
   tombe: Pick<Tombe, 'latitude' | 'longitude' | 'carre'>,
   lang: 'fr' | 'ar',
   customLandmarks?: CemeteryLandmark[],
+  customAlleys?: CemeteryAlley[],
 ): LandmarkGuidanceSummary {
   const activeLandmarks =
     customLandmarks && customLandmarks.length > 0 ? customLandmarks : CEMETERY_LANDMARKS;
-  const gates = activeLandmarks.filter((l) => l.kind === 'gate');
-  const helpers = activeLandmarks.filter((l) => l.kind === 'water' || l.kind === 'mosque');
+  const practicableLandmarks = activeLandmarks.filter((l) => l.estPraticable !== false);
+
+  const gates = practicableLandmarks.filter((l) => l.kind === 'gate');
+  const helpers = practicableLandmarks.filter((l) => l.kind === 'water' || l.kind === 'mosque');
+  const pedestrianAccesses = practicableLandmarks.filter((l) => l.kind === 'pedestrian_access');
 
   const gatePool = gates.length > 0 ? gates : CEMETERY_LANDMARKS.filter((l) => l.kind === 'gate');
   const helperPool =
@@ -448,10 +558,38 @@ export function buildLandmarkGuidance(
     }
   }
 
-  // Pick the closest real OSM avenue using exact point-to-segment distance
-  let suggestedAlley = CEMETERY_ALLEYS[0];
+  // Prioritize closest practicable 'pedestrian_access' (or matching nearCarre)
+  let nearestPedestrianAccess: CemeteryLandmark | null = null;
+  let pedestrianAccessDistanceMeters: number | null = null;
+  const targetCarre =
+    tombe.carre || detectCemeteryLocation(tombe.latitude, tombe.longitude).carre;
+
+  if (pedestrianAccesses.length > 0) {
+    let bestAccess = pedestrianAccesses[0];
+    let bestDist = Infinity;
+    for (const pa of pedestrianAccesses) {
+      const d = haversineMeters(pa.latitude, pa.longitude, tombe.latitude, tombe.longitude);
+      // Slight priority bonus (-25m) if explicitly assigned to the destination Carré
+      const score = pa.nearCarre === targetCarre ? Math.max(0, d - 25) : d;
+      const bestScore = bestAccess.nearCarre === targetCarre ? Math.max(0, bestDist - 25) : bestDist;
+      if (score < bestScore) {
+        bestDist = d;
+        bestAccess = pa;
+      }
+    }
+    nearestPedestrianAccess = bestAccess;
+    pedestrianAccessDistanceMeters = bestDist;
+  }
+
+  const allAlleys = customAlleys && customAlleys.length > 0 ? customAlleys : CEMETERY_ALLEYS;
+  const practicableAlleys = allAlleys.filter((a) => a.estPraticable !== false);
+  const closedAlleysAvoided = allAlleys.length - practicableAlleys.length;
+  const alleyPool = practicableAlleys.length > 0 ? practicableAlleys : allAlleys;
+
+  // Pick the closest practicable OSM avenue using exact point-to-segment distance
+  let suggestedAlley = alleyPool[0];
   let alleyDistanceMeters = Infinity;
-  for (const alley of CEMETERY_ALLEYS) {
+  for (const alley of alleyPool) {
     const d = distancePointToPolylineMeters(tombe.latitude, tombe.longitude, alley.coordinates);
     if (d < alleyDistanceMeters) {
       alleyDistanceMeters = d;
@@ -462,21 +600,184 @@ export function buildLandmarkGuidance(
   const walkDist = formatDistance(gateDistanceMeters);
   const walkMin = estimateWalkMinutes(gateDistanceMeters);
   const landmarkDist = formatDistance(landmarkDistanceMeters);
-  const targetCarre =
-    tombe.carre || detectCemeteryLocation(tombe.latitude, tombe.longitude).carre;
+
+  const targetCarreAr = targetCarre
+    .replace(/À côté du\s+/gi, 'بجوار ')
+    .replace(/Carré\s+/g, 'المربع ');
+
+  const accessStepFr = nearestPedestrianAccess
+    ? ` rejoignez le point d’accès « ${nearestPedestrianAccess.nameFr} » (${formatDistance(pedestrianAccessDistanceMeters ?? 0)}), puis entrez dans ${targetCarre}`
+    : ` dirigez-vous vers ${targetCarre}`;
+  const accessStepAr = nearestPedestrianAccess
+    ? ` توجّه إلى نقطة « ${nearestPedestrianAccess.nameAr} » (${formatDistance(pedestrianAccessDistanceMeters ?? 0)}) ثم ادخل إلى ${targetCarreAr}`
+    : ` توجّه نحو ${targetCarreAr}`;
+
+  const avoidNoteFr =
+    closedAlleysAvoided > 0
+      ? ` (${closedAlleysAvoided} allée${closedAlleysAvoided > 1 ? 's' : ''} fermée${closedAlleysAvoided > 1 ? 's' : ''} contournée${closedAlleysAvoided > 1 ? 's' : ''})`
+      : '';
+  const avoidNoteAr =
+    closedAlleysAvoided > 0
+      ? ` (تم تجنّب ${closedAlleysAvoided} ممر مغلق)`
+      : '';
 
   const instructionText =
     lang === 'ar'
-      ? `ادخل عبر ${nearestGate.nameAr}، ثم اتبع ${suggestedAlley.nameAr} نحو ${targetCarre} (${walkDist} · ${walkMin}). أقرب معلم: ${nearestWaterOrMosque.nameAr} على بُعد ${landmarkDist}.`
-      : `Entrez par ${nearestGate.nameFr}, puis suivez l’${suggestedAlley.nameFr} vers ${targetCarre} (${walkDist} · ${walkMin}). Repère proche : ${nearestWaterOrMosque.nameFr} à ${landmarkDist}.`;
+      ? `ادخل عبر ${nearestGate.nameAr}، اتبع ${suggestedAlley.nameAr}${avoidNoteAr}،${accessStepAr} (${walkDist} · ${walkMin}). أقرب معلم: ${nearestWaterOrMosque.nameAr} على بُعد ${landmarkDist}.`
+      : `Entrez par ${nearestGate.nameFr}, suivez « ${suggestedAlley.nameFr} »${avoidNoteFr},${accessStepFr} (${walkDist} · ${walkMin}). Repère proche : ${nearestWaterOrMosque.nameFr} à ${landmarkDist}.`;
 
   return {
     nearestGate,
     gateDistanceMeters,
     nearestWaterOrMosque,
     landmarkDistanceMeters,
+    nearestPedestrianAccess,
+    pedestrianAccessDistanceMeters,
     suggestedAlley,
     alleyDistanceMeters,
+    closedAlleysAvoided,
     instructionText,
+  };
+}
+
+export interface ObstacleAwarePedestrianRoute {
+  waypoints: [number, number][];
+  accessPoint: { lat: number; lng: number; labelFr: string; labelAr: string } | null;
+  totalMeters: number;
+  avoidsClosedAlley: boolean;
+}
+
+/**
+ * Computes an obstacle-aware pedestrian path from visitor GPS to the grave:
+ * 1. Never routes along alleys marked `estPraticable === false`.
+ * 2. Prioritizes the nearest open 'pedestrian_access' point or closest practicable alley
+ *    entry/projection near the destination Carré before walking straight onto the plot.
+ */
+export function computePracticablePedestrianRoute(
+  fromLat: number,
+  fromLng: number,
+  toLat: number,
+  toLng: number,
+  landmarks: CemeteryLandmark[],
+  alleys: CemeteryAlley[],
+): ObstacleAwarePedestrianRoute {
+  const closedAlleys = alleys.filter((a) => a.estPraticable === false);
+  const practicableAlleys = alleys.filter((a) => a.estPraticable !== false);
+  const openAccessPoints = landmarks.filter(
+    (l) => l.kind === 'pedestrian_access' && l.estPraticable !== false,
+  );
+
+  const directDist = haversineMeters(fromLat, fromLng, toLat, toLng);
+  // If already right next to the grave (< 22 m), walk directly
+  if (directDist < 22) {
+    return {
+      waypoints: [
+        [fromLat, fromLng],
+        [toLat, toLng],
+      ],
+      accessPoint: null,
+      totalMeters: directDist,
+      avoidsClosedAlley: closedAlleys.length > 0,
+    };
+  }
+
+  // Candidate 1: Nearest open 'pedestrian_access' to destination
+  let chosenAccess: { lat: number; lng: number; labelFr: string; labelAr: string } | null = null;
+  let bestScore = Infinity;
+
+  for (const pa of openAccessPoints) {
+    const distToDest = haversineMeters(pa.latitude, pa.longitude, toLat, toLng);
+    const totalViaPa =
+      haversineMeters(fromLat, fromLng, pa.latitude, pa.longitude) + distToDest;
+    // Prefer access points reasonably close to the destination without huge detour
+    if (distToDest <= 260 && totalViaPa <= directDist * 1.65 + 80) {
+      const score = distToDest * 1.4 + totalViaPa * 0.25;
+      if (score < bestScore) {
+        bestScore = score;
+        chosenAccess = {
+          lat: pa.latitude,
+          lng: pa.longitude,
+          labelFr: pa.nameFr,
+          labelAr: pa.nameAr,
+        };
+      }
+    }
+  }
+
+  // Candidate 2: Closest point on a practicable alley to the grave
+  let alleyEnd: { lat: number; lng: number; alley: CemeteryAlley; segmentIndex: number } | null =
+    null;
+  let bestAlleyDestDist = Infinity;
+  for (const alley of practicableAlleys) {
+    const proj = closestPointOnPolyline(toLat, toLng, alley.coordinates);
+    if (proj.distanceMeters < bestAlleyDestDist) {
+      bestAlleyDestDist = proj.distanceMeters;
+      alleyEnd = {
+        lat: proj.lat,
+        lng: proj.lng,
+        alley,
+        segmentIndex: proj.segmentIndex,
+      };
+    }
+  }
+
+  const waypoints: [number, number][] = [[fromLat, fromLng]];
+
+  // If user is further out (> 60 m) and we have a practicable alley, snap along it safely
+  if (alleyEnd && directDist > 55) {
+    const entryProj = closestPointOnPolyline(fromLat, fromLng, alleyEnd.alley.coordinates);
+    const stepCoords = alleyEnd.alley.coordinates;
+    if (
+      haversineMeters(fromLat, fromLng, entryProj.lat, entryProj.lng) < directDist * 0.85 &&
+      haversineMeters(entryProj.lat, entryProj.lng, alleyEnd.lat, alleyEnd.lng) > 12
+    ) {
+      waypoints.push([entryProj.lat, entryProj.lng]);
+      const startIdx = entryProj.segmentIndex;
+      const endIdx = alleyEnd.segmentIndex;
+      if (startIdx < endIdx) {
+        for (let k = startIdx + 1; k <= endIdx && k < stepCoords.length; k++) {
+          waypoints.push(stepCoords[k]);
+        }
+      } else if (startIdx > endIdx) {
+        for (let k = startIdx; k >= endIdx + 1 && k >= 0; k--) {
+          waypoints.push(stepCoords[k]);
+        }
+      }
+      waypoints.push([alleyEnd.lat, alleyEnd.lng]);
+    }
+  }
+
+  if (chosenAccess) {
+    const lastPt = waypoints[waypoints.length - 1];
+    if (haversineMeters(lastPt[0], lastPt[1], chosenAccess.lat, chosenAccess.lng) > 6) {
+      waypoints.push([chosenAccess.lat, chosenAccess.lng]);
+    }
+  } else if (alleyEnd && waypoints.length === 1) {
+    waypoints.push([alleyEnd.lat, alleyEnd.lng]);
+    chosenAccess = {
+      lat: alleyEnd.lat,
+      lng: alleyEnd.lng,
+      labelFr: alleyEnd.alley.nameFr,
+      labelAr: alleyEnd.alley.nameAr,
+    };
+  }
+
+  waypoints.push([toLat, toLng]);
+
+  let totalMeters = 0;
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    totalMeters += haversineMeters(
+      waypoints[i][0],
+      waypoints[i][1],
+      waypoints[i + 1][0],
+      waypoints[i + 1][1],
+    );
+  }
+
+  return {
+    waypoints,
+    accessPoint: chosenAccess,
+    totalMeters,
+    avoidsClosedAlley: closedAlleys.length > 0,
   };
 }

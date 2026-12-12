@@ -3,7 +3,14 @@ import { CEMETERY_PERIMETER, CEMETERY_ZONES } from '../data/cemeteryZones.ts';
 import { CEMETERY_ALLEYS, CEMETERY_LANDMARKS } from '../data/cemeteryLandmarks.ts';
 import { extractBaseCarreName, formatLifespan } from './geo.ts';
 import { translateLocationLabel, type AppLanguage } from './i18n.tsx';
+import { getBilingualDisplayParts, type BilingualDisplayLine } from './phonetic.ts';
 import type { CemeteryLandmark, MatchingZone, Tombe } from '../types.ts';
+
+function formatBilingualLineText(line: BilingualDisplayLine): string {
+  const base = `${line.prenom} ${line.nom}`.trim();
+  if (!line.nomConjoint) return base;
+  return `${base} (${line.lang === 'ar' ? 'زوجة' : 'épouse'} ${line.nomConjoint})`;
+}
 
 export interface OfflineExportPayload {
   lang: AppLanguage;
@@ -20,6 +27,13 @@ interface CompactSharedRecord {
   n: string; // nom
   p: string; // prenom
   nc?: string; // nomConjoint
+  nf?: string; // nomFr
+  na?: string; // nomAr
+  pf?: string; // prenomFr
+  pa?: string; // prenomAr
+  ncf?: string; // nomConjointFr
+  nca?: string; // nomConjointAr
+  lr?: 'fr' | 'ar'; // langueReference
   dn?: string; // dateNaissance
   dd?: string; // dateDeces
   c: string; // carre
@@ -115,24 +129,26 @@ export function buildOfflineQrText(payload: OfflineExportPayload): string {
 
   const maxItems = 7;
   tombes.slice(0, maxItems).forEach((t, idx) => {
-    const spouseSuffix =
-      t.statut !== 'non_identifiee' && t.nomConjoint
-        ? isAr
-          ? ` (قرين(ة) ${t.nomConjoint})`
-          : ` (ép. ${t.nomConjoint})`
-        : '';
+    const parts = getBilingualDisplayParts(t);
     const title =
       t.statut === 'non_identifiee'
         ? isAr
           ? 'قبر غير معرّف'
           : 'Tombe non identifiée'
-        : `${t.nom} ${t.prenom}${spouseSuffix}`.trim();
+        : formatBilingualLineText(parts.primaryLine);
+    const secondary =
+      t.statut !== 'non_identifiee' && parts.secondaryLine
+        ? formatBilingualLineText(parts.secondaryLine)
+        : '';
     const carreLabel = translateLocationLabel(t.carre, lang);
     const lat = t.latitude.toFixed(5);
     const lng = t.longitude.toFixed(5);
     const year = t.dateDeces?.slice(0, 4);
     const yearSuffix = year ? ` (${year})` : '';
     lines.push(`${idx + 1}. ${title}${yearSuffix}`);
+    if (secondary) {
+      lines.push(`   ${secondary}`);
+    }
     lines.push(`   ${carreLabel} | GPS: ${lat}, ${lng}`);
     if (idx < 2) {
       lines.push(`   https://maps.google.com/?q=${lat},${lng}`);
@@ -185,6 +201,13 @@ export function buildShareableOfflineCardUrl(payload: OfflineExportPayload): str
         lo: Number(t.longitude.toFixed(6)),
       };
       if (t.nomConjoint) rec.nc = t.nomConjoint.slice(0, 40);
+      if (t.nomFr) rec.nf = t.nomFr.slice(0, 40);
+      if (t.nomAr) rec.na = t.nomAr.slice(0, 40);
+      if (t.prenomFr) rec.pf = t.prenomFr.slice(0, 40);
+      if (t.prenomAr) rec.pa = t.prenomAr.slice(0, 40);
+      if (t.nomConjointFr) rec.ncf = t.nomConjointFr.slice(0, 40);
+      if (t.nomConjointAr) rec.nca = t.nomConjointAr.slice(0, 40);
+      if (t.langueReference) rec.lr = t.langueReference;
       if (t.dateNaissance) rec.dn = t.dateNaissance.slice(0, 10);
       if (t.dateDeces) rec.dd = t.dateDeces.slice(0, 10);
       if (t.notes) rec.nt = t.notes.slice(0, 80);
@@ -226,6 +249,13 @@ export function decodeOfflineShareHash(hash: string): DecodedOfflineCard | null 
         nom: nom || 'NON IDENTIFIÉE',
         prenom: prenom || '',
         nomConjoint: typeof item.nc === 'string' ? item.nc.trim().slice(0, 80) || null : null,
+        nomFr: typeof item.nf === 'string' ? item.nf.trim().slice(0, 80) || null : null,
+        nomAr: typeof item.na === 'string' ? item.na.trim().slice(0, 80) || null : null,
+        prenomFr: typeof item.pf === 'string' ? item.pf.trim().slice(0, 80) || null : null,
+        prenomAr: typeof item.pa === 'string' ? item.pa.trim().slice(0, 80) || null : null,
+        nomConjointFr: typeof item.ncf === 'string' ? item.ncf.trim().slice(0, 80) || null : null,
+        nomConjointAr: typeof item.nca === 'string' ? item.nca.trim().slice(0, 80) || null : null,
+        langueReference: item.lr === 'ar' || item.lr === 'fr' ? item.lr : undefined,
         dateNaissance: typeof item.dn === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.dn) ? item.dn : null,
         dateDeces: typeof item.dd === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.dd) ? item.dd : null,
         carre,
@@ -785,7 +815,7 @@ export async function renderCemeteryMapPoster(
       cursorY += 24;
     }
 
-    const rowHeight = 64;
+    const rowHeight = 76;
     const maxRows = Math.max(1, Math.floor((maxListBottom - cursorY) / rowHeight));
     const shown = tombes.slice(0, maxRows);
 
@@ -801,43 +831,56 @@ export async function renderCemeteryMapPoster(
       ctx.textBaseline = 'middle';
       ctx.fillText(String(idx + 1), panelX + 36, cursorY + 12.5);
 
+      const parts = getBilingualDisplayParts(t);
+      const isUnnamedRow = t.statut === 'non_identifiee';
+      const primaryTitle = isUnnamedRow
+        ? isAr
+          ? 'قبر غير معرّف'
+          : 'Tombe non identifiée'
+        : formatBilingualLineText(parts.primaryLine);
+      const secondaryTitle =
+        !isUnnamedRow && parts.secondaryLine
+          ? formatBilingualLineText(parts.secondaryLine)
+          : '';
+
+      ctx.save();
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
-      const spouseLabel =
-        t.statut !== 'non_identifiee' && t.nomConjoint
-          ? isAr
-            ? ` (قرين(ة) ${t.nomConjoint})`
-            : ` (ép. ${t.nomConjoint})`
-          : '';
-      const title =
-        t.statut === 'non_identifiee'
-          ? isAr
-            ? 'قبر غير معرّف'
-            : 'Tombe non identifiée'
-          : `${t.nom} ${t.prenom}${spouseLabel}`.trim();
-
+      ctx.direction = isUnnamedRow ? (isAr ? 'rtl' : 'ltr') : parts.primaryLine.dir;
       ctx.fillStyle = '#18181B';
-      ctx.font = '700 15px "Plus Jakarta Sans", system-ui, sans-serif';
-      ctx.fillText(truncateText(ctx, title, panelW - 82), panelX + 58, cursorY + 10);
+      ctx.font = '700 14.5px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(truncateText(ctx, primaryTitle, panelW - 82), panelX + 58, cursorY + 10);
 
+      let subOffset = 0;
+      if (secondaryTitle && parts.secondaryLine) {
+        ctx.direction = parts.secondaryLine.dir;
+        ctx.fillStyle = '#52525B';
+        ctx.font = '600 12px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText(truncateText(ctx, secondaryTitle, panelW - 82), panelX + 58, cursorY + 27);
+        subOffset = 16;
+      }
+
+      ctx.direction = isAr ? 'rtl' : 'ltr';
       const zoneLine = `${translateLocationLabel(t.carre, lang)} · ${translateLocationLabel(t.regionCarre, lang)}`;
       ctx.fillStyle = '#14532D';
-      ctx.font = '600 12.5px "Plus Jakarta Sans", system-ui, sans-serif';
-      ctx.fillText(truncateText(ctx, zoneLine, panelW - 82), panelX + 58, cursorY + 29);
+      ctx.font = '600 12px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(truncateText(ctx, zoneLine, panelW - 82), panelX + 58, cursorY + 29 + subOffset);
 
+      ctx.direction = 'ltr';
       const lifespan = formatLifespan(t.dateNaissance, t.dateDeces);
-      const gpsLine = `${t.latitude.toFixed(5)}, ${t.longitude.toFixed(5)}${lifespan && t.statut !== 'non_identifiee' ? ` · ${lifespan}` : ''}`;
+      const gpsLine = `${t.latitude.toFixed(5)}, ${t.longitude.toFixed(5)}${lifespan && !isUnnamedRow ? ` · ${lifespan}` : ''}`;
       ctx.fillStyle = '#71717A';
-      ctx.font = '500 11.5px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText(truncateText(ctx, gpsLine, panelW - 82), panelX + 58, cursorY + 46);
+      ctx.font = '500 11px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText(truncateText(ctx, gpsLine, panelW - 82), panelX + 58, cursorY + 45 + subOffset);
+      ctx.restore();
 
       cursorY += rowHeight;
       if (idx < shown.length - 1) {
         ctx.strokeStyle = '#F4F3EE';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(panelX + 24, cursorY - 8);
-        ctx.lineTo(panelX + panelW - 24, cursorY - 8);
+        ctx.moveTo(panelX + 24, cursorY - 6);
+        ctx.lineTo(panelX + panelW - 24, cursorY - 6);
         ctx.stroke();
       }
     });
@@ -996,12 +1039,13 @@ export function buildStandaloneOfflineHtml(
   const markersSvg = tombes
     .map((t, idx) => {
       const [px, py] = project(t.latitude, t.longitude);
+      const parts = getBilingualDisplayParts(t);
       const label =
         t.statut === 'non_identifiee'
           ? isAr
             ? 'قبر غير معرّف'
             : 'Tombe non identifiée'
-          : `${t.nom} ${t.prenom}`.trim();
+          : formatBilingualLineText(parts.primaryLine);
       return `<g class="pin" data-idx="${idx}" onclick="selectTomb(${idx})" style="cursor:pointer">
         <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="15" fill="rgba(234,88,12,0.22)" />
         <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="10.5" fill="#EA580C" stroke="#FFFFFF" stroke-width="2.2" />
@@ -1020,35 +1064,62 @@ export function buildStandaloneOfflineHtml(
         )}</p>`
       : tombes
           .map((t, idx) => {
-            const spouseLabel =
-              t.statut !== 'non_identifiee' && t.nomConjoint
-                ? isAr
-                  ? ` (قرين(ة) ${t.nomConjoint})`
-                  : ` (ép. ${t.nomConjoint})`
+            const parts = getBilingualDisplayParts(t);
+            const isUnnamedCard = t.statut === 'non_identifiee';
+            const title = isUnnamedCard
+              ? isAr
+                ? 'قبر غير معرّف'
+                : 'Tombe non identifiée'
+              : formatBilingualLineText(parts.primaryLine);
+            const secondary =
+              !isUnnamedCard && parts.secondaryLine
+                ? formatBilingualLineText(parts.secondaryLine)
                 : '';
-            const title =
-              t.statut === 'non_identifiee'
-                ? isAr
-                  ? 'قبر غير معرّف'
-                  : 'Tombe non identifiée'
-                : `${t.nom} ${t.prenom}${spouseLabel}`.trim();
+            const primaryDir = isUnnamedCard ? dir : parts.primaryLine.dir;
+            const primaryLang = isUnnamedCard ? lang : parts.primaryLine.lang;
             const carreText = translateLocationLabel(t.carre, lang);
             const regionText = translateLocationLabel(t.regionCarre, lang);
-            const lifespan = t.statut === 'non_identifiee' ? '' : formatLifespan(t.dateNaissance, t.dateDeces);
+            const lifespan = isUnnamedCard ? '' : formatLifespan(t.dateNaissance, t.dateDeces);
             const lat = t.latitude.toFixed(6);
             const lng = t.longitude.toFixed(6);
             const gmapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=walking`;
             const geoUrl = `geo:${lat},${lng}?q=${lat},${lng}(${encodeURIComponent(title)})`;
 
+            const notesParts: string[] = [];
+            const nFr = t.notesFr?.trim();
+            const nAr = t.notesAr?.trim();
+            if (nFr || nAr) {
+              const ordered =
+                parts.referenceLang === 'ar'
+                  ? [
+                      nAr ? { text: nAr, d: 'rtl', l: 'ar' } : null,
+                      nFr ? { text: nFr, d: 'ltr', l: 'fr' } : null,
+                    ]
+                  : [
+                      nFr ? { text: nFr, d: 'ltr', l: 'fr' } : null,
+                      nAr ? { text: nAr, d: 'rtl', l: 'ar' } : null,
+                    ];
+              ordered.forEach((item) => {
+                if (item) {
+                  notesParts.push(
+                    `<p class="notes" dir="${item.d}" lang="${item.l}">${escapeHtml(item.text)}</p>`,
+                  );
+                }
+              });
+            } else if (t.notes) {
+              notesParts.push(`<p class="notes">${escapeHtml(t.notes)}</p>`);
+            }
+
             return `<article class="card" id="tomb-card-${idx}" onclick="selectTomb(${idx})">
               <div class="card-head">
                 <span class="num">${idx + 1}</span>
                 <div class="card-titles">
-                  <h3>${escapeHtml(title)}</h3>
+                  <h3 dir="${primaryDir}" lang="${primaryLang}">${escapeHtml(title)}</h3>
+                  ${secondary && parts.secondaryLine ? `<p class="sub-name" dir="${parts.secondaryLine.dir}" lang="${parts.secondaryLine.lang}">${escapeHtml(secondary)}</p>` : ''}
                   <div class="meta">${escapeHtml(carreText)} · ${escapeHtml(regionText)}${lifespan ? ` · ${escapeHtml(lifespan)}` : ''}</div>
                 </div>
               </div>
-              ${t.notes ? `<p class="notes">${escapeHtml(t.notes)}</p>` : ''}
+              ${notesParts.join('\n')}
               <div class="gps-row">
                 <code>${lat}, ${lng}</code>
                 <div class="links">
@@ -1110,7 +1181,9 @@ export function buildStandaloneOfflineHtml(
     .card.active { border-color:var(--green); background:rgba(20,83,45,.06); }
     .card-head { display:flex; align-items:flex-start; gap:10px; }
     .num { width:26px; height:26px; border-radius:999px; background:var(--orange); color:#fff; font-size:12px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; margin-top:2px; }
+    .card-titles { flex:1; min-width:0; }
     .card-titles h3 { margin:0; font-size:15px; }
+    .sub-name { margin:2px 0 0; font-size:12.5px; color:var(--muted); font-weight:500; }
     .meta { font-size:12.5px; color:var(--green); font-weight:600; margin-top:2px; }
     .notes { margin:8px 0 0; font-size:12.5px; color:var(--muted); }
     .gps-row { margin-top:8px; padding-top:8px; border-top:1px solid #F4F3EE; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; font-size:12px; }

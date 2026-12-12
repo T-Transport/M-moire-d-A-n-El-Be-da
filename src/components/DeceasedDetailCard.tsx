@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CemeteryAlley,
   CemeteryLandmark,
   ConfirmationNotice,
   ContributionResultMode,
@@ -29,10 +30,22 @@ import {
   formatFrenchDate,
   formatLifespan,
 } from '../lib/geo.ts';
+import { getBilingualDisplayParts, hasArabicScript } from '../lib/phonetic.ts';
+import {
+  BilingualIdentityFields,
+  buildBilingualPayload,
+  tombeToBilingualValues,
+  type BilingualIdentityValues,
+} from './BilingualIdentityFields.tsx';
+import {
+  GpsCalibrationPanel,
+  type GpsCalibrationSnapshot,
+} from './GpsCalibrationPanel.tsx';
 
 interface DeceasedDetailCardProps {
   tombe: Tombe;
   landmarks?: CemeteryLandmark[];
+  alleys?: CemeteryAlley[];
   guidanceActive: boolean;
   onStartGuidance: () => void;
   onStopGuidance: () => void;
@@ -48,6 +61,7 @@ interface DeceasedDetailCardProps {
 export function DeceasedDetailCard({
   tombe,
   landmarks,
+  alleys,
   guidanceActive,
   onStartGuidance,
   onStopGuidance,
@@ -61,21 +75,28 @@ export function DeceasedDetailCard({
 }: DeceasedDetailCardProps) {
   const { lang, t, formatZone } = useI18n();
   const landmarkGuidance = useMemo(
-    () => buildLandmarkGuidance(tombe, lang, landmarks),
-    [tombe.latitude, tombe.longitude, tombe.carre, lang, landmarks],
+    () => buildLandmarkGuidance(tombe, lang, landmarks, alleys),
+    [tombe.latitude, tombe.longitude, tombe.carre, lang, landmarks, alleys],
   );
   const [copiedCoords, setCopiedCoords] = useState(false);
   const [sharedLink, setSharedLink] = useState(false);
 
   // Inline Identify (for unnamed tombs) or Propose Edit (for identified tombs)
   const [editOpen, setEditOpen] = useState(tombe.statut === 'non_identifiee');
-  const [nom, setNom] = useState(tombe.statut === 'non_identifiee' ? '' : tombe.nom);
-  const [prenom, setPrenom] = useState(tombe.statut === 'non_identifiee' ? '' : tombe.prenom);
-  const [nomConjoint, setNomConjoint] = useState(tombe.statut === 'non_identifiee' ? '' : (tombe.nomConjoint ?? ''));
+  const [identity, setIdentity] = useState<BilingualIdentityValues>(() =>
+    tombeToBilingualValues(tombe, true),
+  );
+  const [formResetKey, setFormResetKey] = useState(0);
   const [dateNaissance, setDateNaissance] = useState(tombe.dateNaissance ?? '');
   const [dateDeces, setDateDeces] = useState(tombe.dateDeces ?? '');
   const [regionCarre, setRegionCarre] = useState(tombe.regionCarre);
-  const [notes, setNotes] = useState(tombe.notes ?? '');
+  const [proposedLat, setProposedLat] = useState<number>(tombe.latitude);
+  const [proposedLng, setProposedLng] = useState<number>(tombe.longitude);
+  const [proposedAccuracy, setProposedAccuracy] = useState<number | null>(
+    tombe.gpsAccuracy ?? null,
+  );
+  const [showGpsCalibrator, setShowGpsCalibrator] = useState(false);
+  const [gpsSnapshot, setGpsSnapshot] = useState<GpsCalibrationSnapshot | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<{
@@ -85,29 +106,36 @@ export function DeceasedDetailCard({
 
   const isUnnamed = tombe.statut === 'non_identifiee';
   const coordsText = `${tombe.latitude.toFixed(6)}, ${tombe.longitude.toFixed(6)}`;
+  const bilingualParts = useMemo(() => getBilingualDisplayParts(tombe), [tombe]);
 
   useEffect(() => {
     const unnamed = tombe.statut === 'non_identifiee';
     setEditOpen(unnamed);
-    setNom(unnamed ? '' : tombe.nom);
-    setPrenom(unnamed ? '' : tombe.prenom);
-    setNomConjoint(unnamed ? '' : (tombe.nomConjoint ?? ''));
+    setIdentity(tombeToBilingualValues(tombe, true));
+    setFormResetKey((k) => k + 1);
     setDateNaissance(tombe.dateNaissance ?? '');
     setDateDeces(tombe.dateDeces ?? '');
     setRegionCarre(tombe.regionCarre);
-    setNotes(tombe.notes ?? '');
+    setProposedLat(tombe.latitude);
+    setProposedLng(tombe.longitude);
+    setProposedAccuracy(tombe.gpsAccuracy ?? null);
+    setShowGpsCalibrator(false);
+    setGpsSnapshot(null);
     setFormError(null);
     setFeedbackBanner(null);
-  }, [tombe.id, tombe.statut, tombe.nomConjoint]);
+  }, [tombe.id, tombe.statut, tombe.nomConjoint, tombe.latitude, tombe.longitude, tombe.gpsAccuracy]);
 
   const openInlineForm = () => {
-    setNom(isUnnamed ? '' : tombe.nom);
-    setPrenom(isUnnamed ? '' : tombe.prenom);
-    setNomConjoint(isUnnamed ? '' : (tombe.nomConjoint ?? ''));
+    setIdentity(tombeToBilingualValues(tombe, true));
+    setFormResetKey((k) => k + 1);
     setDateNaissance(tombe.dateNaissance ?? '');
     setDateDeces(tombe.dateDeces ?? '');
     setRegionCarre(tombe.regionCarre);
-    setNotes(tombe.notes ?? '');
+    setProposedLat(tombe.latitude);
+    setProposedLng(tombe.longitude);
+    setProposedAccuracy(tombe.gpsAccuracy ?? null);
+    setShowGpsCalibrator(false);
+    setGpsSnapshot(null);
     setFormError(null);
     setFeedbackBanner(null);
     setEditOpen(true);
@@ -125,9 +153,10 @@ export function DeceasedDetailCard({
 
   const handleShareLocation = async () => {
     const shareUrl = `${window.location.origin}${window.location.pathname}?tombe=${encodeURIComponent(tombe.id)}`;
+    const primaryName = `${bilingualParts.primaryLine.prenom} ${bilingualParts.primaryLine.nom}`.trim();
     const shareTitle = isUnnamed
       ? `Tombe à identifier — ${tombe.carre}, Aïn El Beïda`
-      : `${tombe.nom} ${tombe.prenom} — ${tombe.carre}, Aïn El Beïda`;
+      : `${primaryName} — ${tombe.carre}, Aïn El Beïda`;
     try {
       if (navigator.share) {
         await navigator.share({
@@ -149,11 +178,23 @@ export function DeceasedDetailCard({
     }
   };
 
+  const gpsBlocksSubmit = Boolean(
+    showGpsCalibrator &&
+      gpsSnapshot &&
+      (gpsSnapshot.isCalibrating || gpsSnapshot.accuracy !== null) &&
+      !gpsSnapshot.canSubmit,
+  );
+
   const handleSubmitUpdate = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (nom.trim().length < 2 || prenom.trim().length < 2) {
-      setFormError('Veuillez renseigner le nom et le prénom du défunt.');
+    if (gpsBlocksSubmit) {
+      setFormError(t('gpsBlockedHint'));
+      return;
+    }
+    const bi = buildBilingualPayload(identity);
+    if (!bi.hasValidIdentity) {
+      setFormError('Veuillez renseigner le nom et le prénom du défunt (en français ou en arabe).');
       return;
     }
 
@@ -163,16 +204,26 @@ export function DeceasedDetailCard({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          nom: nom.trim(),
-          prenom: prenom.trim(),
-          nomConjoint: nomConjoint.trim() || null,
+          nom: bi.nom,
+          prenom: bi.prenom,
+          nomConjoint: bi.nomConjoint,
+          nomFr: bi.nomFr,
+          nomAr: bi.nomAr,
+          prenomFr: bi.prenomFr,
+          prenomAr: bi.prenomAr,
+          nomConjointFr: bi.nomConjointFr,
+          nomConjointAr: bi.nomConjointAr,
+          notesFr: bi.notesFr,
+          notesAr: bi.notesAr,
+          langueReference: bi.langueReference,
           dateNaissance: dateNaissance || null,
           dateDeces: dateDeces || null,
           carre: tombe.carre,
           regionCarre: regionCarre.trim() || tombe.regionCarre,
-          latitude: tombe.latitude,
-          longitude: tombe.longitude,
-          notes: notes.trim() || null,
+          latitude: proposedLat,
+          longitude: proposedLng,
+          gpsAccuracy: gpsSnapshot?.accuracy ?? proposedAccuracy ?? null,
+          notes: bi.notes,
           cibleTombeId: tombe.id,
         }),
       });
@@ -203,7 +254,7 @@ export function DeceasedDetailCard({
         onNotify?.({
           kind: 'pending',
           title: 'Identification enregistrée (validation admin)',
-          message: `La fiche de ${nom.trim().toUpperCase()} ${prenom.trim()} (${tombe.carre}) sera publiée immédiatement dès validation.`,
+          message: `La fiche de ${bi.nom} ${bi.prenom} (${tombe.carre}) sera publiée immédiatement dès validation.`,
         });
       } else {
         const text = `Proposition enregistrée${storageLabel} — la fiche existante sera actualisée immédiatement après validation par un administrateur.`;
@@ -211,7 +262,7 @@ export function DeceasedDetailCard({
         onNotify?.({
           kind: 'pending',
           title: 'Modification enregistrée pour validation',
-          message: `Votre changement sur ${tombe.nom} ${tombe.prenom} (${tombe.carre}) sera appliqué immédiatement dès validation administrateur.`,
+          message: `Votre changement sur ${bi.nom} ${bi.prenom} (${tombe.carre}) sera appliqué immédiatement dès validation administrateur.`,
         });
       }
     } catch (err: unknown) {
@@ -247,14 +298,57 @@ export function DeceasedDetailCard({
             <span className="text-[#52525B]">{formatZone(tombe.carre)}</span>
           </div>
 
-          <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#18181B] leading-snug">
-            {isUnnamed ? t('unnamedTombTitle') : `${tombe.nom} ${tombe.prenom}`}
-          </h2>
-          {!isUnnamed && tombe.nomConjoint && (
-            <p className="text-xs text-[#52525B] mt-0.5">
-              <span>{t('spouseBadgePrefix')}</span>
-              <span className="font-semibold text-[#18181B]">{tombe.nomConjoint}</span>
-            </p>
+          {isUnnamed ? (
+            <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#18181B] leading-snug">
+              {t('unnamedTombTitle')}
+            </h2>
+          ) : (
+            <div className="space-y-0.5">
+              <h2
+                dir={bilingualParts.primaryLine.dir}
+                lang={bilingualParts.primaryLine.lang}
+                className="font-display text-xl sm:text-2xl font-semibold text-[#18181B] leading-snug"
+              >
+                <span className="font-semibold">
+                  {bilingualParts.primaryLine.prenom} {bilingualParts.primaryLine.nom}
+                </span>
+                {bilingualParts.primaryLine.nomConjoint && (
+                  <>
+                    {' '}
+                    <span className="text-base sm:text-lg font-normal text-[#52525B]">
+                      ({bilingualParts.primaryLine.lang === 'ar' ? 'زوجة' : 'épouse'}{' '}
+                      <strong className="font-semibold text-[#18181B]">
+                        {bilingualParts.primaryLine.nomConjoint}
+                      </strong>
+                      )
+                    </span>
+                  </>
+                )}
+              </h2>
+              {bilingualParts.secondaryLine && (
+                <p
+                  dir={bilingualParts.secondaryLine.dir}
+                  lang={bilingualParts.secondaryLine.lang}
+                  className="text-sm font-medium text-[#52525B] leading-snug"
+                >
+                  {bilingualParts.secondaryLine.prenom} {bilingualParts.secondaryLine.nom}
+                  {bilingualParts.secondaryLine.nomConjoint && (
+                    <span className="font-normal">
+                      {' '}
+                      ({bilingualParts.secondaryLine.lang === 'ar' ? 'زوجة' : 'épouse'}{' '}
+                      {bilingualParts.secondaryLine.nomConjoint})
+                    </span>
+                  )}
+                </p>
+              )}
+            </div>
+          )}
+          {!isUnnamed && tombe.matchedViaSpouse && (
+            <div className="mt-1">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#14532D]/25 bg-[#14532D]/[0.07] text-[#14532D] text-[11px] font-medium">
+                {t('matchedViaSpouseBadge')}
+              </span>
+            </div>
           )}
           <p className="text-sm text-[#52525B] mt-0.5 tabular-nums">
             {isUnnamed
@@ -303,43 +397,14 @@ export function DeceasedDetailCard({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-xs font-semibold text-[#27272A] mb-1">Nom *</label>
-                <input
-                  type="text"
-                  required
-                  value={nom}
-                  onChange={(e) => setNom(e.target.value)}
-                  placeholder="Ex. BENALI"
-                  className="w-full min-h-[40px] px-3 py-1.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#27272A] mb-1">Prénom *</label>
-                <input
-                  type="text"
-                  required
-                  value={prenom}
-                  onChange={(e) => setPrenom(e.target.value)}
-                  placeholder="Ex. Mohamed"
-                  className="w-full min-h-[40px] px-3 py-1.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="mt-3">
-              <label className="block text-xs font-semibold text-[#27272A] mb-1">
-                Nom de famille du conjoint / Nom d&apos;épouse (Optionnel)
-              </label>
-              <input
-                type="text"
-                value={nomConjoint}
-                onChange={(e) => setNomConjoint(e.target.value)}
-                placeholder="Ex. DAHMANE (ex. défunte BENCHERIF épouse DAHMANE)"
-                className="w-full min-h-[40px] px-3 py-1.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
-              />
-            </div>
+            <BilingualIdentityFields
+              key={`${tombe.id}-${formResetKey}`}
+              compact
+              includeNotes
+              idPrefix="detail-edit"
+              values={identity}
+              onChange={setIdentity}
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
@@ -378,24 +443,55 @@ export function DeceasedDetailCard({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#27272A] mb-1">
-                Repère visuel (facultatif)
-              </label>
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                className="w-full min-h-[40px] px-3 py-1.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-xs"
-              />
+            {/* Assisted GPS calibration / relocation proposal */}
+            <div className="pt-1 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#52525B]">
+                <span className="font-mono tabular-nums" dir="ltr">
+                  GPS: {proposedLat.toFixed(6)}, {proposedLng.toFixed(6)}
+                  {proposedAccuracy !== null ? ` (±${proposedAccuracy} m)` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowGpsCalibrator((prev) => !prev)}
+                  className="font-semibold text-[#14532D] underline cursor-pointer"
+                >
+                  {showGpsCalibrator
+                    ? t('closeLabel')
+                    : lang === 'ar'
+                      ? 'تعديل الموقع عبر GPS'
+                      : 'Corriger la position GPS'}
+                </button>
+              </div>
+              {showGpsCalibrator && (
+                <GpsCalibrationPanel
+                  compact
+                  onPositionUpdate={({ latitude: lat, longitude: lng, accuracy }) => {
+                    setProposedLat(lat);
+                    setProposedLng(lng);
+                    setProposedAccuracy(accuracy);
+                  }}
+                  onConfirmPosition={({ latitude: lat, longitude: lng, accuracy }) => {
+                    setProposedLat(lat);
+                    setProposedLng(lng);
+                    setProposedAccuracy(accuracy);
+                  }}
+                  onSnapshotChange={setGpsSnapshot}
+                />
+              )}
             </div>
 
             {formError && <p className="text-xs text-[#991B1B]">{formError}</p>}
 
+            {gpsBlocksSubmit && (
+              <p className="text-[11px] font-medium text-[#92400E] bg-[#FFFBEB] border border-[#FCD34D] rounded-lg px-2.5 py-1.5">
+                {t('gpsBlockedHint')}
+              </p>
+            )}
+
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full min-h-[44px] px-4 py-2 bg-[#14532D] hover:bg-[#166534] text-white text-xs font-semibold rounded-xl disabled:opacity-60 cursor-pointer"
+              disabled={submitting || gpsBlocksSubmit}
+              className="w-full min-h-[44px] px-4 py-2 bg-[#14532D] hover:bg-[#166534] text-white text-xs font-semibold rounded-xl disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {submitting
                 ? 'Enregistrement…'
@@ -416,11 +512,24 @@ export function DeceasedDetailCard({
               </div>
               {!isUnnamed && (
                 <>
-                  {tombe.nomConjoint && (
+                  {(bilingualParts.primaryLine.nomConjoint || bilingualParts.secondaryLine?.nomConjoint) && (
                     <div className="py-2.5 flex items-baseline justify-between gap-4">
                       <dt className="text-[#52525B] shrink-0">{t('spouseSurnameLabel')}</dt>
-                      <dd className="font-semibold text-[#18181B] text-end">
-                        {tombe.nomConjoint}
+                      <dd className="font-semibold text-[#18181B] text-end space-y-0.5">
+                        {bilingualParts.primaryLine.nomConjoint && (
+                          <div dir={bilingualParts.primaryLine.dir} lang={bilingualParts.primaryLine.lang}>
+                            {bilingualParts.primaryLine.nomConjoint}
+                          </div>
+                        )}
+                        {bilingualParts.secondaryLine?.nomConjoint && (
+                          <div
+                            dir={bilingualParts.secondaryLine.dir}
+                            lang={bilingualParts.secondaryLine.lang}
+                            className="text-xs font-normal text-[#52525B]"
+                          >
+                            {bilingualParts.secondaryLine.nomConjoint}
+                          </div>
+                        )}
                       </dd>
                     </div>
                   )}
@@ -459,10 +568,37 @@ export function DeceasedDetailCard({
                   </button>
                 </dd>
               </div>
-              {tombe.notes && (
+              {(tombe.notesFr || tombe.notesAr || tombe.notes) && (
                 <div className="py-2.5">
                   <dt className="text-[#52525B] mb-1">{t('visualLandmarkLabel')}</dt>
-                  <dd className="text-[#18181B] leading-relaxed">{tombe.notes}</dd>
+                  <dd className="text-[#18181B] leading-relaxed space-y-1">
+                    {(() => {
+                      const nFr = tombe.notesFr?.trim() || (tombe.notes && !hasArabicScript(tombe.notes) ? tombe.notes.trim() : '');
+                      const nAr = tombe.notesAr?.trim() || (tombe.notes && hasArabicScript(tombe.notes) ? tombe.notes.trim() : '');
+                      const first = bilingualParts.referenceLang === 'ar' ? nAr || nFr : nFr || nAr;
+                      const firstIsAr = bilingualParts.referenceLang === 'ar' ? Boolean(nAr) : !nFr && Boolean(nAr);
+                      const second = bilingualParts.referenceLang === 'ar' ? (nAr && nFr ? nFr : '') : (nFr && nAr ? nAr : '');
+                      const secondIsAr = bilingualParts.referenceLang === 'fr';
+                      return (
+                        <>
+                          {first && (
+                            <p dir={firstIsAr ? 'rtl' : 'ltr'} lang={firstIsAr ? 'ar' : 'fr'}>
+                              {first}
+                            </p>
+                          )}
+                          {second && (
+                            <p
+                              dir={secondIsAr ? 'rtl' : 'ltr'}
+                              lang={secondIsAr ? 'ar' : 'fr'}
+                              className="text-xs text-[#52525B]"
+                            >
+                              {second}
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </dd>
                 </div>
               )}
             </dl>

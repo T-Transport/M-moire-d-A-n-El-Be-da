@@ -4,17 +4,28 @@ export interface Tombe {
   id: string;
   nom: string;
   prenom: string;
+  nomFr?: string | null;
+  nomAr?: string | null;
+  prenomFr?: string | null;
+  prenomAr?: string | null;
+  nomConjointFr?: string | null;
+  nomConjointAr?: string | null;
+  notesFr?: string | null;
+  notesAr?: string | null;
+  langueReference?: 'fr' | 'ar';
   dateNaissance: string | null;
   dateDeces: string | null;
   carre: string;
   regionCarre: string;
   latitude: number;
   longitude: number;
+  gpsAccuracy?: number | null;
   photoUrl: string | null;
   notes: string | null;
   statut: TombeStatut;
   cibleTombeId?: string | null;
   nomConjoint?: string | null;
+  matchedViaSpouse?: boolean;
   dateAjout: string;
 }
 
@@ -177,7 +188,13 @@ export interface AdminAuditEntry {
   createdAt: string;
 }
 
-export type LandmarkKind = 'gate' | 'mosque' | 'water' | 'parking';
+export type LandmarkKind =
+  | 'gate'
+  | 'mosque'
+  | 'water'
+  | 'parking'
+  | 'pedestrian_access'
+  | 'alley';
 
 export interface CemeteryLandmark {
   id: string;
@@ -189,6 +206,7 @@ export interface CemeteryLandmark {
   latitude: number;
   longitude: number;
   nearCarre: string;
+  estPraticable?: boolean;
 }
 
 export interface CemeteryAlley {
@@ -196,4 +214,5 @@ export interface CemeteryAlley {
   nameFr: string;
   nameAr: string;
   coordinates: [number, number][];
+  estPraticable?: boolean;
 }

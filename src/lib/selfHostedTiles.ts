@@ -1,6 +1,6 @@
 import { CEMETERY_PERIMETER, CEMETERY_ZONES } from '../data/cemeteryZones.ts';
 import { CEMETERY_ALLEYS, CEMETERY_LANDMARKS } from '../data/cemeteryLandmarks.ts';
-import type { CemeteryLandmark } from '../types.ts';
+import type { CemeteryAlley, CemeteryLandmark } from '../types.ts';
 
 const TILE_SIZE = 256;
 
@@ -70,6 +70,7 @@ export function renderSelfHostedCemeteryTileSvg(
   x: number,
   y: number,
   landmarks: CemeteryLandmark[] = CEMETERY_LANDMARKS,
+  alleys: CemeteryAlley[] = CEMETERY_ALLEYS,
 ): string {
   const west = tileXToLng(x, z);
   const east = tileXToLng(x + 1, z);
@@ -122,18 +123,27 @@ export function renderSelfHostedCemeteryTileSvg(
     }
   }
 
-  // Authentic OpenStreetMap internal cemetery avenues (Grandes allées)
-  for (const alley of CEMETERY_ALLEYS) {
+  // Authentic OpenStreetMap internal cemetery avenues (Grandes allées) + closed obstacle rendering
+  for (const alley of alleys) {
     if (!bboxIntersects(alley.coordinates, bSouth, bNorth, bWest, bEast)) continue;
     const pts = coordsToSvgPoints(alley.coordinates, x, y, z);
     const outerW = z >= 18 ? 6.5 : z >= 16 ? 4.2 : 2.6;
     const innerW = z >= 18 ? 4.0 : z >= 16 ? 2.4 : 1.5;
-    parts.push(
-      `<polyline points="${pts}" fill="none" stroke="#C8C1B2" stroke-width="${outerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
-    );
-    parts.push(
-      `<polyline points="${pts}" fill="none" stroke="#FAF8F3" stroke-width="${innerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
-    );
+    if (alley.estPraticable === false) {
+      parts.push(
+        `<polyline points="${pts}" fill="none" stroke="#FEE2E2" stroke-width="${outerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
+      );
+      parts.push(
+        `<polyline points="${pts}" fill="none" stroke="#DC2626" stroke-width="${innerW}" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round"/>`,
+      );
+    } else {
+      parts.push(
+        `<polyline points="${pts}" fill="none" stroke="#C8C1B2" stroke-width="${outerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
+      );
+      parts.push(
+        `<polyline points="${pts}" fill="none" stroke="#FAF8F3" stroke-width="${innerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
+      );
+    }
   }
 
   // Crisp calibrated landmark markers baked directly at zoom >= 15 for offline readability
@@ -144,30 +154,40 @@ export function renderSelfHostedCemeteryTileSvg(
       }
       const lx = lngToPixelX(lm.longitude, x, z);
       const ly = latToPixelY(lm.latitude, y, z);
-      const color =
-        lm.kind === 'gate'
+      const isClosed = lm.estPraticable === false;
+      const color = isClosed
+        ? '#DC2626'
+        : lm.kind === 'gate'
           ? '#B45309'
           : lm.kind === 'mosque'
             ? '#14532D'
             : lm.kind === 'water'
               ? '#0284C7'
-              : '#334155';
-      const glyph =
-        lm.kind === 'gate'
+              : lm.kind === 'pedestrian_access'
+                ? '#0F766E'
+                : lm.kind === 'alley'
+                  ? '#059669'
+                  : '#334155';
+      const glyph = isClosed
+        ? '!'
+        : lm.kind === 'gate'
           ? 'E'
           : lm.kind === 'mosque'
             ? 'M'
             : lm.kind === 'water'
-              ? '💧'
-              : 'P';
+              ? '•'
+              : lm.kind === 'pedestrian_access'
+                ? 'A'
+                : lm.kind === 'alley'
+                  ? 'L'
+                  : 'P';
       const r = z >= 17 ? 6.5 : 4;
       parts.push(
         `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="${r}" fill="${color}" stroke="#FFFFFF" stroke-width="1.5"/>`,
       );
       if (z >= 17) {
-        const textGlyph = lm.kind === 'water' ? '•' : glyph;
         parts.push(
-          `<text x="${lx.toFixed(1)}" y="${(ly + 0.4).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="7.5" font-weight="700" fill="#FFFFFF">${textGlyph}</text>`,
+          `<text x="${lx.toFixed(1)}" y="${(ly + 0.4).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="7.5" font-weight="700" fill="#FFFFFF">${glyph}</text>`,
         );
       }
     }

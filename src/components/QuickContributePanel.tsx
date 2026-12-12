@@ -19,6 +19,17 @@ import {
 } from '../lib/geo.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { enqueueOfflineContribution } from '../lib/offlineQueue.ts';
+import {
+  BilingualIdentityFields,
+  buildBilingualPayload,
+  createEmptyBilingualValues,
+  tombeToBilingualValues,
+  type BilingualIdentityValues,
+} from './BilingualIdentityFields.tsx';
+import {
+  GpsCalibrationPanel,
+  type GpsCalibrationSnapshot,
+} from './GpsCalibrationPanel.tsx';
 
 export interface DraftPin {
   lat: number;
@@ -33,6 +44,7 @@ interface QuickContributePanelProps {
   onClearTargetUnnamed?: () => void;
   onChangeCarre: () => void;
   onUseGps: () => void;
+  onUpdateDraftPin?: (pin: DraftPin) => void;
   gpsLoading: boolean;
   gpsError: string | null;
   onAdjustPinOnMobile?: () => void;
@@ -49,6 +61,7 @@ export function QuickContributePanel({
   onClearTargetUnnamed,
   onChangeCarre,
   onUseGps,
+  onUpdateDraftPin,
   gpsLoading,
   gpsError,
   onAdjustPinOnMobile,
@@ -69,14 +82,15 @@ export function QuickContributePanel({
   }, [spotlightCarre, detected?.carre]);
 
   const [nonIdentifiee, setNonIdentifiee] = useState(false);
-  const [nom, setNom] = useState('');
-  const [prenom, setPrenom] = useState('');
-  const [nomConjoint, setNomConjoint] = useState('');
+  const [identity, setIdentity] = useState<BilingualIdentityValues>(() =>
+    createEmptyBilingualValues(lang === 'ar' ? 'ar' : 'fr'),
+  );
+  const [formResetKey, setFormResetKey] = useState(0);
   const [dateNaissance, setDateNaissance] = useState('');
   const [dateDeces, setDateDeces] = useState('');
   const [secteur, setSecteur] = useState<string>(REGION_BASE_OPTIONS[0]);
   const [allee, setAllee] = useState<string>('Allée 1');
-  const [notes, setNotes] = useState('');
+  const [gpsSnapshot, setGpsSnapshot] = useState<GpsCalibrationSnapshot | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [savedResult, setSavedResult] = useState<{
@@ -97,6 +111,8 @@ export function QuickContributePanel({
   useEffect(() => {
     if (targetUnnamedTombe) {
       setNonIdentifiee(false);
+      setIdentity(tombeToBilingualValues(targetUnnamedTombe, true));
+      setFormResetKey((k) => k + 1);
       setSavedResult(null);
       setSubmitError(null);
     }
@@ -108,10 +124,20 @@ export function QuickContributePanel({
   const isAdjacentOutsideCarre = Boolean(detected && detected.insideCemetery && !detected.insideCarre);
   const stepNumber = !draftPin && !spotlightCarre ? 1 : !draftPin ? 2 : 3;
 
+  const gpsBlocksSubmit = Boolean(
+    (gpsSnapshot && (gpsSnapshot.isCalibrating || gpsSnapshot.accuracy !== null) && !gpsSnapshot.canSubmit) ||
+      (!gpsSnapshot && draftPin && draftPin.accuracy !== null && draftPin.accuracy > 5),
+  );
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!draftPin) return;
     setSubmitError(null);
+
+    if (gpsBlocksSubmit) {
+      setSubmitError(t('gpsBlockedHint'));
+      return;
+    }
 
     if (isOutsideCemetery) {
       setSubmitError(t('outsideCemeteryBlocked'));
@@ -120,25 +146,37 @@ export function QuickContributePanel({
 
     const isIdentifyingUnnamed = Boolean(targetUnnamedTombe);
     const effectiveUnnamed = isIdentifyingUnnamed ? false : nonIdentifiee;
+    const bi = buildBilingualPayload(identity);
 
-    if (!effectiveUnnamed && (nom.trim().length < 2 || prenom.trim().length < 2)) {
-      setSubmitError('Veuillez saisir le nom et le prénom du défunt, ou cochez « Tombe sans nom ».');
+    if (!effectiveUnnamed && !bi.hasValidIdentity) {
+      setSubmitError('Veuillez saisir le nom et le prénom du défunt (français ou arabe), ou cochez « Tombe sans nom ».');
       return;
     }
 
     const regionCarre = allee.trim() ? `${secteur} - ${allee.trim()}` : secteur;
+    const effectiveGpsAccuracy = gpsSnapshot?.accuracy ?? draftPin.accuracy ?? null;
     const payload = {
-      nom: nom.trim(),
-      prenom: prenom.trim(),
-      nomConjoint: nomConjoint.trim() || null,
+      nom: effectiveUnnamed ? '' : bi.nom,
+      prenom: effectiveUnnamed ? '' : bi.prenom,
+      nomConjoint: effectiveUnnamed ? null : bi.nomConjoint,
+      nomFr: effectiveUnnamed ? null : bi.nomFr,
+      nomAr: effectiveUnnamed ? null : bi.nomAr,
+      prenomFr: effectiveUnnamed ? null : bi.prenomFr,
+      prenomAr: effectiveUnnamed ? null : bi.prenomAr,
+      nomConjointFr: effectiveUnnamed ? null : bi.nomConjointFr,
+      nomConjointAr: effectiveUnnamed ? null : bi.nomConjointAr,
+      notesFr: bi.notesFr,
+      notesAr: bi.notesAr,
+      langueReference: effectiveUnnamed ? 'fr' : bi.langueReference,
       dateNaissance: effectiveUnnamed ? null : dateNaissance || null,
       dateDeces: effectiveUnnamed ? null : dateDeces || null,
       carre: activeCarre,
       regionCarre,
       latitude: draftPin.lat,
       longitude: draftPin.lng,
+      gpsAccuracy: effectiveGpsAccuracy,
       photoUrl: null,
-      notes: notes.trim() || null,
+      notes: bi.notes,
       nonIdentifiee: effectiveUnnamed,
       cibleTombeId: targetUnnamedTombe?.id ?? null,
     };
@@ -147,15 +185,25 @@ export function QuickContributePanel({
       const queued = enqueueOfflineContribution(payload);
       const localTombe: Tombe = {
         id: queued.id,
-        nom: effectiveUnnamed ? 'Tombe sans nom' : payload.nom.toUpperCase(),
+        nom: effectiveUnnamed ? 'Tombe sans nom' : payload.nom,
         prenom: effectiveUnnamed ? 'Non identifiée' : payload.prenom,
         nomConjoint: payload.nomConjoint,
+        nomFr: payload.nomFr,
+        nomAr: payload.nomAr,
+        prenomFr: payload.prenomFr,
+        prenomAr: payload.prenomAr,
+        nomConjointFr: payload.nomConjointFr,
+        nomConjointAr: payload.nomConjointAr,
+        notesFr: payload.notesFr,
+        notesAr: payload.notesAr,
+        langueReference: payload.langueReference,
         dateNaissance: payload.dateNaissance,
         dateDeces: payload.dateDeces,
         carre: payload.carre,
         regionCarre: payload.regionCarre,
         latitude: payload.latitude,
         longitude: payload.longitude,
+        gpsAccuracy: payload.gpsAccuracy,
         photoUrl: null,
         notes: payload.notes,
         statut: 'en_attente',
@@ -265,11 +313,11 @@ export function QuickContributePanel({
 
   const handleResetForNext = () => {
     setNonIdentifiee(false);
-    setNom('');
-    setPrenom('');
+    setIdentity(createEmptyBilingualValues(lang === 'ar' ? 'ar' : 'fr'));
+    setFormResetKey((k) => k + 1);
     setDateNaissance('');
     setDateDeces('');
-    setNotes('');
+    setGpsSnapshot(null);
     setSubmitError(null);
     setSavedResult(null);
     onAddAnotherInSameCarre();
@@ -385,52 +433,68 @@ export function QuickContributePanel({
             </button>
             {gpsError && <p className="text-xs text-[#991B1B]">{gpsError}</p>}
           </div>
-        ) : !draftPin ? (
-          <div className="space-y-3 py-1">
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EFECE6]">
-              <div>
-                <p className="text-xs text-[#52525B]">Carré sélectionné</p>
-                <p className="text-base font-semibold text-[#14532D]">
-                  {spotlightCarre}
-                  {zoneInfo ? ` · ${zoneInfo.sector}` : ''}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onChangeCarre}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#52525B] hover:text-[#18181B] cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Changer</span>
-              </button>
-            </div>
-
-            <p className="text-sm font-semibold text-[#18181B]">
-              Étape 2 : Pointez l&apos;emplacement exact de la tombe
-            </p>
-            <p className="text-xs text-[#52525B] leading-relaxed">
-              Le <strong>{spotlightCarre}</strong> est maintenant agrandi et mis en avant sur la
-              carte satellite. Cliquez directement à l&apos;endroit exact de la tombe (ou utilisez
-              votre GPS si vous êtes devant la stèle).
-            </p>
-
-            <button
-              type="button"
-              onClick={onUseGps}
-              disabled={gpsLoading}
-              className="w-full min-h-[44px] px-4 py-2.5 bg-[#14532D] hover:bg-[#166534] text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <LocateFixed className="w-4 h-4" aria-hidden="true" />
-              <span>
-                {gpsLoading
-                  ? 'Capture GPS en cours…'
-                  : 'Placer la tombe à ma position GPS actuelle'}
-              </span>
-            </button>
-            {gpsError && <p className="text-xs text-[#991B1B]">{gpsError}</p>}
-          </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div className="space-y-3.5">
+            {spotlightCarre && (
+              <GpsCalibrationPanel
+                compact
+                onPositionUpdate={({ latitude, longitude, accuracy }) => {
+                  onUpdateDraftPin?.({ lat: latitude, lng: longitude, accuracy });
+                }}
+                onConfirmPosition={({ latitude, longitude, accuracy }) => {
+                  onUpdateDraftPin?.({ lat: latitude, lng: longitude, accuracy });
+                }}
+                onSnapshotChange={setGpsSnapshot}
+              />
+            )}
+            {!draftPin ? (
+              <div className="space-y-3 py-1">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EFECE6]">
+                  <div>
+                    <p className="text-xs text-[#52525B]">Carré sélectionné</p>
+                    <p className="text-base font-semibold text-[#14532D]">
+                      {spotlightCarre}
+                      {zoneInfo ? ` · ${zoneInfo.sector}` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onChangeCarre}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#52525B] hover:text-[#18181B] cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Changer</span>
+                  </button>
+                </div>
+
+                <p className="text-sm font-semibold text-[#18181B]">
+                  Étape 2 : Pointez l&apos;emplacement exact de la tombe
+                </p>
+                <p className="text-xs text-[#52525B] leading-relaxed">
+                  Le <strong>{spotlightCarre}</strong> est maintenant agrandi et mis en avant sur la
+                  carte satellite. Cliquez directement à l&apos;endroit exact de la tombe (ou utilisez
+                  la calibration GPS ci-dessus si vous êtes devant la stèle).
+                </p>
+
+                {!onUpdateDraftPin && (
+                  <button
+                    type="button"
+                    onClick={onUseGps}
+                    disabled={gpsLoading}
+                    className="w-full min-h-[44px] px-4 py-2.5 bg-[#14532D] hover:bg-[#166534] text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <LocateFixed className="w-4 h-4" aria-hidden="true" />
+                    <span>
+                      {gpsLoading
+                        ? 'Capture GPS en cours…'
+                        : 'Placer la tombe à ma position GPS actuelle'}
+                    </span>
+                  </button>
+                )}
+                {gpsError && <p className="text-xs text-[#991B1B]">{gpsError}</p>}
+              </div>
+            ) : (
+              <form onSubmit={handleSubmit} className="space-y-3.5">
             {/* Spotlighted Carré & Exact Pin Summary */}
             <div className="p-3 bg-[#14532D]/[0.06] border border-[#14532D]/20 rounded-xl space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -514,48 +578,13 @@ export function QuickContributePanel({
 
             {!nonIdentifiee && (
               <>
-                {/* Name & Surname */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#27272A] mb-1">
-                      Nom *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={nom}
-                      onChange={(e) => setNom(e.target.value)}
-                      placeholder="Ex. BENALI"
-                      className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#27272A] mb-1">
-                      Prénom *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={prenom}
-                      onChange={(e) => setPrenom(e.target.value)}
-                      placeholder="Ex. Mohamed"
-                      className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
-                    />
-                  </div>
-                </div>
-
-                <div className="mt-3">
-                  <label className="block text-xs font-semibold text-[#27272A] mb-1">
-                    Nom de famille du conjoint / Nom d&apos;épouse (Optionnel)
-                  </label>
-                  <input
-                    type="text"
-                    value={nomConjoint}
-                    onChange={(e) => setNomConjoint(e.target.value)}
-                    placeholder="Ex. DAHMANE (ex. défunte BENCHERIF épouse DAHMANE)"
-                    className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
-                  />
-                </div>
+                <BilingualIdentityFields
+                  key={formResetKey}
+                  compact
+                  idPrefix="quick"
+                  values={identity}
+                  onChange={setIdentity}
+                />
 
                 {/* Dates */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -622,19 +651,38 @@ export function QuickContributePanel({
               </div>
             </div>
 
-            {/* Visual Landmark / Notes */}
-            <div>
-              <label className="block text-xs font-semibold text-[#27272A] mb-1">
-                Repère visuel (facultatif)
-              </label>
-              <input
-                type="text"
-                maxLength={250}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Ex. Marbre blanc, 2e rangée à droite"
-                className="w-full min-h-[40px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-xs text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
-              />
+            {/* Visual Landmark / Notes (FR + AR) */}
+            <div className="grid grid-cols-1 gap-2">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#27272A] mb-1">
+                  {t('bilingualNotesFrLabel')}
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  lang="fr"
+                  maxLength={400}
+                  value={identity.notesFr ?? ''}
+                  onChange={(e) => setIdentity((prev) => ({ ...prev, notesFr: e.target.value }))}
+                  placeholder="Ex. Marbre blanc, 2e rangée à droite"
+                  className="w-full min-h-[38px] px-3 py-1.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-xs text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#27272A] mb-1">
+                  {t('bilingualNotesArLabel')}
+                </label>
+                <input
+                  type="text"
+                  dir="rtl"
+                  lang="ar"
+                  maxLength={400}
+                  value={identity.notesAr ?? ''}
+                  onChange={(e) => setIdentity((prev) => ({ ...prev, notesAr: e.target.value }))}
+                  placeholder="مثال: رخام أبيض، الصف الثاني يمينًا"
+                  className="w-full min-h-[38px] px-3 py-1.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-xs text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
+                />
+              </div>
             </div>
 
             {submitError && (
@@ -643,14 +691,22 @@ export function QuickContributePanel({
               </div>
             )}
 
+            {gpsBlocksSubmit && (
+              <p className="text-[11px] font-medium text-[#92400E] bg-[#FFFBEB] border border-[#FCD34D] rounded-lg px-2.5 py-1.5">
+                {t('gpsBlockedHint')}
+              </p>
+            )}
+
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full min-h-[46px] px-4 py-2.5 bg-[#14532D] hover:bg-[#166534] text-white text-sm font-semibold rounded-xl transition-colors disabled:opacity-60 cursor-pointer"
+              disabled={submitting || gpsBlocksSubmit}
+              className="w-full min-h-[46px] px-4 py-2.5 bg-[#14532D] hover:bg-[#166534] text-white text-sm font-semibold rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {submitting ? t('savingDb') : t('saveTombBtn')}
             </button>
           </form>
+            )}
+          </div>
         )}
       </div>
     </div>

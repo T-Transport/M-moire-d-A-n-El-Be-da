@@ -41,8 +41,16 @@ import type {
 } from '../types.ts';
 import { CARRE_OPTIONS } from '../data/cemeteryZones.ts';
 import { formatFrenchDate } from '../lib/geo.ts';
+import { getBilingualDisplayParts } from '../lib/phonetic.ts';
 import { AdminLandmarksEditor } from './AdminLandmarksEditor.tsx';
 import { AdminCemeteryMap } from './AdminCemeteryMap.tsx';
+import {
+  BilingualIdentityFields,
+  buildBilingualPayload,
+  createEmptyBilingualValues,
+  tombeToBilingualValues,
+  type BilingualIdentityValues,
+} from './BilingualIdentityFields.tsx';
 
 interface AdminDashboardProps {
   onDataMutated: () => void;
@@ -168,16 +176,15 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
 
   // Edit modal state
   const [editingTombe, setEditingTombe] = useState<Tombe | null>(null);
-  const [editNom, setEditNom] = useState('');
-  const [editPrenom, setEditPrenom] = useState('');
-  const [editConjoint, setEditConjoint] = useState('');
+  const [editIdentity, setEditIdentity] = useState<BilingualIdentityValues>(() =>
+    createEmptyBilingualValues('fr'),
+  );
   const [editNaissance, setEditNaissance] = useState('');
   const [editDeces, setEditDeces] = useState('');
   const [editCarre, setEditCarre] = useState('');
   const [editRegion, setEditRegion] = useState('');
   const [editLat, setEditLat] = useState('');
   const [editLng, setEditLng] = useState('');
-  const [editNotes, setEditNotes] = useState('');
   const [editStatut, setEditStatut] = useState<TombeStatut>('valide');
 
   useEffect(() => {
@@ -349,9 +356,16 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
     };
     const headers = [
       'ID',
+      'Langue référence',
       'Nom',
       'Prénom',
       'Nom du conjoint / épouse',
+      'Nom (FR)',
+      'Prénom (FR)',
+      'Conjoint (FR)',
+      'Nom (AR)',
+      'Prénom (AR)',
+      'Conjoint (AR)',
       'Date de naissance',
       'Date de décès',
       'Carré',
@@ -365,9 +379,16 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
     const rows = tombes.map((t) =>
       [
         t.id,
+        t.langueReference ?? 'fr',
         t.nom,
         t.prenom,
         t.nomConjoint ?? '',
+        t.nomFr ?? '',
+        t.prenomFr ?? '',
+        t.nomConjointFr ?? '',
+        t.nomAr ?? '',
+        t.prenomAr ?? '',
+        t.nomConjointAr ?? '',
         t.dateNaissance ?? '',
         t.dateDeces ?? '',
         t.carre,
@@ -705,38 +726,49 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
 
   const openEditModal = (tombe: Tombe) => {
     setEditingTombe(tombe);
-    setEditNom(tombe.nom);
-    setEditPrenom(tombe.prenom);
-    setEditConjoint(tombe.nomConjoint ?? '');
+    setEditIdentity(tombeToBilingualValues(tombe, false));
     setEditNaissance(tombe.dateNaissance ?? '');
     setEditDeces(tombe.dateDeces ?? '');
     setEditCarre(tombe.carre);
     setEditRegion(tombe.regionCarre);
     setEditLat(String(tombe.latitude));
     setEditLng(String(tombe.longitude));
-    setEditNotes(tombe.notes ?? '');
     setEditStatut(tombe.statut);
   };
 
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingTombe) return;
+    const bi = buildBilingualPayload(editIdentity);
+    if (editStatut !== 'non_identifiee' && !bi.hasValidIdentity) {
+      setError('Veuillez renseigner le nom et le prénom (en français ou en arabe).');
+      return;
+    }
     setBusyId(editingTombe.id);
     setError(null);
     try {
       const res = await authFetch(`/api/admin/tombes/${editingTombe.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
-          nom: editNom,
-          prenom: editPrenom,
-          nomConjoint: editConjoint.trim() || null,
+          nom: editStatut === 'non_identifiee' ? 'NON IDENTIFIÉE' : bi.nom,
+          prenom: editStatut === 'non_identifiee' ? 'Tombe sans nom' : bi.prenom,
+          nomConjoint: editStatut === 'non_identifiee' ? null : bi.nomConjoint,
+          nomFr: editStatut === 'non_identifiee' ? 'NON IDENTIFIÉE' : bi.nomFr,
+          nomAr: editStatut === 'non_identifiee' ? null : bi.nomAr,
+          prenomFr: editStatut === 'non_identifiee' ? 'Tombe sans nom' : bi.prenomFr,
+          prenomAr: editStatut === 'non_identifiee' ? null : bi.prenomAr,
+          nomConjointFr: editStatut === 'non_identifiee' ? null : bi.nomConjointFr,
+          nomConjointAr: editStatut === 'non_identifiee' ? null : bi.nomConjointAr,
+          notesFr: bi.notesFr,
+          notesAr: bi.notesAr,
+          langueReference: bi.langueReference,
           dateNaissance: editNaissance || null,
           dateDeces: editDeces || null,
           carre: editCarre,
           regionCarre: editRegion,
           latitude: Number(editLat),
           longitude: Number(editLng),
-          notes: editNotes || null,
+          notes: bi.notes,
           statut: editStatut,
         }),
       });
@@ -771,7 +803,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
     const q = search.trim().toLowerCase();
     if (!q) return base;
     return base.filter((t) =>
-      `${t.nom} ${t.prenom} ${t.nomConjoint ?? ''} ${t.carre} ${t.regionCarre}`
+      `${t.nom} ${t.prenom} ${t.nomFr ?? ''} ${t.nomAr ?? ''} ${t.prenomFr ?? ''} ${t.prenomAr ?? ''} ${t.nomConjoint ?? ''} ${t.nomConjointFr ?? ''} ${t.nomConjointAr ?? ''} ${t.carre} ${t.regionCarre}`
         .toLowerCase()
         .includes(q),
     );
@@ -1785,42 +1817,84 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                     <div className="p-3.5 bg-white rounded-xl border border-[#E4E2DC] space-y-1">
                       <p className="font-semibold text-[#52525B]">Fiche actuelle (publiée)</p>
-                      {targetTombe ? (
-                        <>
-                          <p className="text-sm font-semibold text-[#18181B]">
-                            {targetTombe.nom} {targetTombe.prenom}
-                          </p>
-                          {targetTombe.nomConjoint && (
-                            <p className="text-[#52525B]">
-                              Ép. / conjoint : <span className="font-semibold text-[#18181B]">{targetTombe.nomConjoint}</span>
+                      {targetTombe ? (() => {
+                        const tParts = getBilingualDisplayParts(targetTombe);
+                        return (
+                          <>
+                            <p
+                              dir={tParts.primaryLine.dir}
+                              lang={tParts.primaryLine.lang}
+                              className="text-sm font-semibold text-[#18181B]"
+                            >
+                              {tParts.primaryLine.prenom} {tParts.primaryLine.nom}
+                              {tParts.primaryLine.nomConjoint && (
+                                <span className="font-normal text-[#52525B]">
+                                  {' '}({tParts.primaryLine.lang === 'ar' ? 'زوجة' : 'ép.'} {tParts.primaryLine.nomConjoint})
+                                </span>
+                              )}
                             </p>
-                          )}
-                          <p className="text-[#52525B]">
-                            {targetTombe.carre} · {targetTombe.regionCarre}
-                          </p>
-                          <p className="text-[#52525B] tabular-nums">
-                            Naissance : {formatFrenchDate(targetTombe.dateNaissance)} · Décès :{' '}
-                            {formatFrenchDate(targetTombe.dateDeces)}
-                          </p>
-                          {targetTombe.notes && (
-                            <p className="text-[#3F3F46]">Repère : {targetTombe.notes}</p>
-                          )}
-                        </>
-                      ) : (
+                            {tParts.secondaryLine && (
+                              <p
+                                dir={tParts.secondaryLine.dir}
+                                lang={tParts.secondaryLine.lang}
+                                className="text-xs text-[#52525B]"
+                              >
+                                {tParts.secondaryLine.prenom} {tParts.secondaryLine.nom}
+                                {tParts.secondaryLine.nomConjoint && (
+                                  <span> ({tParts.secondaryLine.lang === 'ar' ? 'زوجة' : 'ép.'} {tParts.secondaryLine.nomConjoint})</span>
+                                )}
+                              </p>
+                            )}
+                            <p className="text-[#52525B]">
+                              {targetTombe.carre} · {targetTombe.regionCarre}
+                            </p>
+                            <p className="text-[#52525B] tabular-nums">
+                              Naissance : {formatFrenchDate(targetTombe.dateNaissance)} · Décès :{' '}
+                              {formatFrenchDate(targetTombe.dateDeces)}
+                            </p>
+                            {targetTombe.notes && (
+                              <p className="text-[#3F3F46]">Repère : {targetTombe.notes}</p>
+                            )}
+                          </>
+                        );
+                      })() : (
                         <p className="text-[#52525B]">Fiche cible introuvable.</p>
                       )}
                     </div>
 
                     <div className="p-3.5 bg-white rounded-xl border border-[#14532D]/35 space-y-1">
                       <p className="font-semibold text-[#14532D]">Modification proposée</p>
-                      <p className="text-sm font-semibold text-[#18181B]">
-                        {tombe.nom} {tombe.prenom}
-                      </p>
-                      {tombe.nomConjoint && (
-                        <p className="text-[#52525B]">
-                          Ép. / conjoint : <span className="font-semibold text-[#18181B]">{tombe.nomConjoint}</span>
-                        </p>
-                      )}
+                      {(() => {
+                        const pParts = getBilingualDisplayParts(tombe);
+                        return (
+                          <>
+                            <p
+                              dir={pParts.primaryLine.dir}
+                              lang={pParts.primaryLine.lang}
+                              className="text-sm font-semibold text-[#18181B]"
+                            >
+                              {pParts.primaryLine.prenom} {pParts.primaryLine.nom}
+                              {pParts.primaryLine.nomConjoint && (
+                                <span className="font-normal text-[#52525B]">
+                                  {' '}({pParts.primaryLine.lang === 'ar' ? 'زوجة' : 'ép.'} {pParts.primaryLine.nomConjoint})
+                                </span>
+                              )}
+                            </p>
+                            {pParts.secondaryLine && (
+                              <p
+                                dir={pParts.secondaryLine.dir}
+                                lang={pParts.secondaryLine.lang}
+                                className="text-xs text-[#52525B]"
+                              >
+                                {pParts.secondaryLine.prenom} {pParts.secondaryLine.nom}
+                                {pParts.secondaryLine.nomConjoint && (
+                                  <span> ({pParts.secondaryLine.lang === 'ar' ? 'زوجة' : 'ép.'} {pParts.secondaryLine.nomConjoint})</span>
+                                )}
+                              </p>
+                            )}
+                          </>
+                        );
+                      })()}
                       <p className="text-[#52525B]">
                         {tombe.carre} · {tombe.regionCarre}
                       </p>
@@ -1829,12 +1903,24 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                         {formatFrenchDate(tombe.dateDeces)}
                       </p>
                       {tombe.notes && <p className="text-[#3F3F46]">Repère : {tombe.notes}</p>}
+                      {typeof tombe.gpsAccuracy === 'number' && (
+                        <p
+                          className={`text-[11px] font-medium tabular-nums ${
+                            tombe.gpsAccuracy > 5 ? 'text-[#B45309]' : 'text-[#15803D]'
+                          }`}
+                        >
+                          {tombe.gpsAccuracy > 5
+                            ? `Précision GPS : ±${tombe.gpsAccuracy} m — À vérifier (> 5 m)`
+                            : `Précision GPS : ±${tombe.gpsAccuracy} m (optimale)`}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
               );
             }
 
+            const rowBi = getBilingualDisplayParts(tombe);
             return (
               <div
                 key={tombe.id}
@@ -1842,15 +1928,37 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-semibold text-base text-[#18181B]">
-                      {tombe.statut === 'non_identifiee'
-                        ? 'Tombe non identifiée'
-                        : `${tombe.nom} ${tombe.prenom}`}
-                    </h2>
-                    {tombe.statut !== 'non_identifiee' && tombe.nomConjoint && (
-                      <span className="text-xs font-medium text-[#52525B]">
-                        (ép. {tombe.nomConjoint})
-                      </span>
+                    {tombe.statut === 'non_identifiee' ? (
+                      <h2 className="font-semibold text-base text-[#18181B]">
+                        Tombe non identifiée
+                      </h2>
+                    ) : (
+                      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                        <h2
+                          dir={rowBi.primaryLine.dir}
+                          lang={rowBi.primaryLine.lang}
+                          className="font-semibold text-base text-[#18181B]"
+                        >
+                          {rowBi.primaryLine.prenom} {rowBi.primaryLine.nom}
+                          {rowBi.primaryLine.nomConjoint && (
+                            <span className="text-xs font-medium text-[#52525B]">
+                              {' '}({rowBi.primaryLine.lang === 'ar' ? 'زوجة' : 'ép.'} {rowBi.primaryLine.nomConjoint})
+                            </span>
+                          )}
+                        </h2>
+                        {rowBi.secondaryLine && (
+                          <span
+                            dir={rowBi.secondaryLine.dir}
+                            lang={rowBi.secondaryLine.lang}
+                            className="text-xs font-medium text-[#52525B]"
+                          >
+                            {rowBi.secondaryLine.prenom} {rowBi.secondaryLine.nom}
+                            {rowBi.secondaryLine.nomConjoint && (
+                              <span> ({rowBi.secondaryLine.lang === 'ar' ? 'زوجة' : 'ép.'} {rowBi.secondaryLine.nomConjoint})</span>
+                            )}
+                          </span>
+                        )}
+                      </div>
                     )}
                     <span className="text-[#D4D0C5]" aria-hidden="true">·</span>
                     {tombe.statut === 'valide' ? (
@@ -1891,6 +1999,20 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                     <span className="font-mono">
                       {tombe.latitude.toFixed(5)}, {tombe.longitude.toFixed(5)}
                     </span>
+                    {typeof tombe.gpsAccuracy === 'number' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={`font-semibold ${
+                            tombe.gpsAccuracy > 5 ? 'text-[#B45309]' : 'text-[#15803D]'
+                          }`}
+                        >
+                          {tombe.gpsAccuracy > 5
+                            ? `GPS ±${tombe.gpsAccuracy} m (à vérifier)`
+                            : `GPS ±${tombe.gpsAccuracy} m`}
+                        </span>
+                      </>
+                    )}
                   </div>
 
                   {tombe.notes && <p className="text-xs text-[#3F3F46]">{tombe.notes}</p>}
@@ -1978,41 +2100,15 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
             </div>
 
             <form onSubmit={handleSaveEdit} className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-[#27272A] mb-1">Nom</label>
-                  <input
-                    type="text"
-                    required
-                    value={editNom}
-                    onChange={(e) => setEditNom(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#27272A] mb-1">Prénom</label>
-                  <input
-                    type="text"
-                    required
-                    value={editPrenom}
-                    onChange={(e) => setEditPrenom(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#27272A] mb-1">
-                  Nom de famille du conjoint / Nom d&apos;épouse (Optionnel)
-                </label>
-                <input
-                  type="text"
-                  value={editConjoint}
-                  onChange={(e) => setEditConjoint(e.target.value)}
-                  placeholder="Ex. DAHMANE"
-                  className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
+              {editStatut !== 'non_identifiee' && (
+                <BilingualIdentityFields
+                  key={editingTombe.id}
+                  includeNotes
+                  idPrefix="admin-edit"
+                  values={editIdentity}
+                  onChange={setEditIdentity}
                 />
-              </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
@@ -2093,15 +2189,52 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#27272A] mb-1">Repère visuel</label>
-                <input
-                  type="text"
-                  value={editNotes}
-                  onChange={(e) => setEditNotes(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
-                />
-              </div>
+              {typeof editingTombe.gpsAccuracy === 'number' && (
+                <div
+                  className={`p-2.5 rounded-xl border text-xs font-medium tabular-nums ${
+                    editingTombe.gpsAccuracy > 5
+                      ? 'bg-[#FFFBEB] border-[#FCD34D] text-[#92400E]'
+                      : 'bg-[#F0FDF4] border-[#86EFAC] text-[#166534]'
+                  }`}
+                >
+                  {editingTombe.gpsAccuracy > 5
+                    ? `Signalé pour vérification : Précision GPS lors du relevé = ±${editingTombe.gpsAccuracy} m (> 5 m)`
+                    : `Précision GPS relevée sur le terrain : ±${editingTombe.gpsAccuracy} m`}
+                </div>
+              )}
+
+              {editStatut === 'non_identifiee' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#27272A] mb-1">
+                      Repère visuel (FR)
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={editIdentity.notesFr ?? ''}
+                      onChange={(e) =>
+                        setEditIdentity((prev) => ({ ...prev, notesFr: e.target.value }))
+                      }
+                      className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#27272A] mb-1">
+                      معلم بصري (AR)
+                    </label>
+                    <input
+                      type="text"
+                      dir="rtl"
+                      value={editIdentity.notesAr ?? ''}
+                      onChange={(e) =>
+                        setEditIdentity((prev) => ({ ...prev, notesAr: e.target.value }))
+                      }
+                      className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-[#27272A] mb-1">Statut</label>

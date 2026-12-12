@@ -118,6 +118,8 @@ const FR_TRANSLATIONS = {
   spouseSurnameLabel: "Nom du conjoint / épouse",
   spouseBadgePrefix: "Ép. / conjoint : ",
   spouseShortPrefix: "ép. ",
+  spouseInlineWord: "épouse",
+  matchedViaSpouseBadge: "Correspondance via nom d'époux",
   birthDateLabel: 'Date de naissance',
   deathDateLabel: 'Date de décès',
   gpsCoordsLabel: 'Coordonnées GPS',
@@ -166,6 +168,48 @@ const FR_TRANSLATIONS = {
   qrShareLinkExplanation:
     'Ouvre directement cette carte et ses résultats sans interroger la base de données (fonctionne aussi hors-ligne si l’app est en cache).',
   sharedOfflineBanner: 'Fiche carte partagée hors-ligne affichée',
+
+  // Virtual Arabic Keyboard & Phonetic Transliteration
+  toggleArabicKeyboardTitle: 'Afficher / masquer le clavier virtuel arabe',
+  arabicSuggestionsPrefix: 'Équivalent arabe :',
+  arabicSpaceBtn: 'Espace',
+  arabicBackspaceBtn: 'Effacer',
+
+  // Obstacles, Closed Alleys & Pedestrian Access
+  pedestrianAccessLabel: 'Accès piéton carré',
+  alleyPracticableLabel: 'Praticable',
+  alleyClosedLabel: 'Fermée / Obstacle',
+  closedAlleyWarning: 'Allée fermée / Obstacle signalé',
+  guidancePriorityAccess: 'Accès piéton prioritaire :',
+
+  // Field Assisted GPS Calibration
+  gpsCalibrateBtn: 'Calibrer ma position GPS (haute précision)',
+  gpsCalibratingStopBtn: 'Arrêter la calibration GPS',
+  gpsWeakSignal: 'Signal GPS faible — Patienter ou se déplacer à découvert',
+  gpsStabilizing: 'Stabilisation en cours — Maintenir le téléphone immobile',
+  gpsOptimalReached: 'Précision optimale atteinte',
+  gpsWaitingFix: 'Recherche des satellites haute précision…',
+  gpsValidatePosBtn: 'Valider la position de la tombe',
+  gpsBlockedHint: 'Bouton bloqué tant que la précision GPS dépasse 5 m.',
+  gpsForceOverrideLabel:
+    'Forcer l’enregistrement malgré une précision > 5 m (signalé pour vérification admin)',
+  gpsAccuracyWarningAdmin: 'Précision GPS > 5 m — À vérifier',
+  gpsManualPinFallback: 'Ou pointer manuellement sur la carte satellite',
+  closeLabel: 'Fermer',
+  gpsUnavailable: 'Géolocalisation GPS non prise en charge sur cet appareil.',
+  gpsPermissionDenied: 'Autorisation GPS refusée. Activez la localisation puis réessayez.',
+  gpsErrorRetry: 'Signal GPS indisponible pour le moment. Réessayez à découvert.',
+  bilingualRefLangLabel: 'Langue de saisie originale (prioritaire à l’affichage) :',
+  bilingualRefFr: 'Français (FR)',
+  bilingualRefAr: 'العربية (AR)',
+  fieldFrenchLabel: 'Français / فرنسية',
+  fieldArabicLabel: 'Arabe / عربية',
+  suggestedTranslitHint: 'Traduction suggérée — modifiable',
+  bilingualNotesFrLabel: 'Repère visuel — Français (facultatif)',
+  bilingualNotesArLabel: 'معلم بصري — العربية (اختياري)',
+  familyNameLabel: 'Nom de famille',
+  firstNameFieldLabel: 'Prénom',
+  spouseNameFieldLabel: 'Nom de famille du conjoint / épouse (facultatif)',
 } as const;
 
 type TranslationKeys = keyof typeof FR_TRANSLATIONS;
@@ -282,6 +326,8 @@ const AR_TRANSLATIONS: Record<TranslationKeys, string> = {
   spouseSurnameLabel: 'لقب الزوج / الزوجة',
   spouseBadgePrefix: 'لقب الزوج(ة): ',
   spouseShortPrefix: 'قرين(ة) ',
+  spouseInlineWord: 'زوجة',
+  matchedViaSpouseBadge: 'مطابقة عبر لقب الزوج',
   birthDateLabel: 'تاريخ الميلاد',
   deathDateLabel: 'تاريخ الوفاة',
   gpsCoordsLabel: 'إحداثيات GPS',
@@ -330,6 +376,48 @@ const AR_TRANSLATIONS: Record<TranslationKeys, string> = {
   qrShareLinkExplanation:
     'يفتح هذه الخريطة والنتائج مباشرة دون الاتصال بقاعدة البيانات.',
   sharedOfflineBanner: 'عرض بطاقة الخريطة المشاركة بدون إنترنت',
+
+  // Virtual Arabic Keyboard & Phonetic Transliteration
+  toggleArabicKeyboardTitle: 'إظهار / إخفاء لوحة المفاتيح العربية الافتراضية',
+  arabicSuggestionsPrefix: 'المقابل بالعربية:',
+  arabicSpaceBtn: 'مسافة',
+  arabicBackspaceBtn: 'حذف',
+
+  // Obstacles, Closed Alleys & Pedestrian Access
+  pedestrianAccessLabel: 'وصول مشاة للمربع',
+  alleyPracticableLabel: 'ممر سالك',
+  alleyClosedLabel: 'ممر مغلق / عائق',
+  closedAlleyWarning: 'ممر مغلق أو عائق مبلّغ عنه',
+  guidancePriorityAccess: 'نقطة الوصول المفضلة للمشاة:',
+
+  // Field Assisted GPS Calibration
+  gpsCalibrateBtn: 'معايرة موقعي GPS (دقة عالية)',
+  gpsCalibratingStopBtn: 'إيقاف معايرة GPS',
+  gpsWeakSignal: 'إشارة GPS ضعيفة — انتظر أو انتقل إلى مكان مكشوف',
+  gpsStabilizing: 'جارٍ تثبيت الإشارة — أبقِ الهاتف ثابتًا',
+  gpsOptimalReached: 'تم بلوغ الدقة المثلى',
+  gpsWaitingFix: 'جارٍ البحث عن الأقمار الصناعية بدقة عالية…',
+  gpsValidatePosBtn: 'تأكيد موقع القبر (Valider)',
+  gpsBlockedHint: 'الزر مقفل ما دامت دقة GPS أكبر من 5 أمتار.',
+  gpsForceOverrideLabel:
+    'فرض التسجيل رغم أن الدقة > 5 م (يُشار إليه لمراجعة المشرف)',
+  gpsAccuracyWarningAdmin: 'دقة GPS > 5 م — للمراجعة',
+  gpsManualPinFallback: 'أو حدد الموقع يدويًا على خريطة القمر الصناعي',
+  closeLabel: 'إغلاق',
+  gpsUnavailable: 'تحديد الموقع عبر GPS غير مدعوم على هذا الجهاز.',
+  gpsPermissionDenied: 'تم رفض إذن الموقع GPS. يرجى تفعيله ثم المحاولة مجددًا.',
+  gpsErrorRetry: 'إشارة GPS غير متوفرة حاليًا. حاول في مكان مكشوف.',
+  bilingualRefLangLabel: 'لغة الإدخال الأصلية (تُعرض أولًا):',
+  bilingualRefFr: 'الفرنسية (FR)',
+  bilingualRefAr: 'العربية (AR)',
+  fieldFrenchLabel: 'الفرنسية / Français',
+  fieldArabicLabel: 'العربية / Arabe',
+  suggestedTranslitHint: 'ترجمة مقترحة — قابلة للتعديل',
+  bilingualNotesFrLabel: 'معلم بصري — بالفرنسية (اختياري)',
+  bilingualNotesArLabel: 'معلم بصري — بالعربية (اختياري)',
+  familyNameLabel: 'اللقب العائلي',
+  firstNameFieldLabel: 'الاسم الأول',
+  spouseNameFieldLabel: 'لقب الزوج / الزوجة (اختياري)',
 };
 
 export function translateLocationLabel(value: string, lang: AppLanguage): string {

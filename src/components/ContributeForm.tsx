@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  LocateFixed,
   MapPin,
 } from 'lucide-react';
 import {
@@ -21,6 +20,16 @@ import { phoneticMatches } from '../lib/phonetic.ts';
 import { LocationPickerMap } from './LocationPickerMap.tsx';
 import { enqueueOfflineContribution } from '../lib/offlineQueue.ts';
 import { useI18n } from '../lib/i18n.tsx';
+import {
+  BilingualIdentityFields,
+  buildBilingualPayload,
+  createEmptyBilingualValues,
+  type BilingualIdentityValues,
+} from './BilingualIdentityFields.tsx';
+import {
+  GpsCalibrationPanel,
+  type GpsCalibrationSnapshot,
+} from './GpsCalibrationPanel.tsx';
 
 interface ContributeFormProps {
   onSuccess: (created: Tombe) => void;
@@ -32,21 +41,20 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
   const initialDetected = detectCemeteryLocation(CEMETERY_CENTER[0], CEMETERY_CENTER[1]);
 
   const [nonIdentifiee, setNonIdentifiee] = useState(false);
-  const [nom, setNom] = useState('');
-  const [prenom, setPrenom] = useState('');
-  const [nomConjoint, setNomConjoint] = useState('');
+  const [identity, setIdentity] = useState<BilingualIdentityValues>(() =>
+    createEmptyBilingualValues(lang === 'ar' ? 'ar' : 'fr'),
+  );
+  const [formResetKey, setFormResetKey] = useState(0);
   const [dateNaissance, setDateNaissance] = useState('');
   const [dateDeces, setDateDeces] = useState('');
   const [carre, setCarre] = useState<string>(initialDetected.carre);
   const [secteur, setSecteur] = useState<string>(initialDetected.secteur);
   const [allee, setAllee] = useState<string>(initialDetected.allee);
-  const [notes, setNotes] = useState('');
 
   const [latitude, setLatitude] = useState<number>(CEMETERY_CENTER[0]);
   const [longitude, setLongitude] = useState<number>(CEMETERY_CENTER[1]);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
-  const [gpsLoading, setGpsLoading] = useState(false);
-  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsSnapshot, setGpsSnapshot] = useState<GpsCalibrationSnapshot | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -62,9 +70,14 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
     distanceMeters: number;
   } | null>(null);
 
+  const activeDuplicateQuery =
+    (identity.langueReference === 'ar'
+      ? identity.nomAr.trim() || identity.nomFr.trim()
+      : identity.nomFr.trim() || identity.nomAr.trim());
+
   // Check for existing graves with same surname within 30 meters
   useEffect(() => {
-    const cleanNom = nom.trim();
+    const cleanNom = activeDuplicateQuery;
     if (cleanNom.length < 2 || nonIdentifiee) {
       setNearbyDuplicateWarning(null);
       return;
@@ -85,7 +98,11 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
         let found: { nom: string; prenom: string; carre: string; distanceMeters: number } | null = null;
         for (const item of rows) {
           if (item.statut !== 'valide') continue;
-          if (phoneticMatches(cleanNom, item.nom)) {
+          const matchesAny =
+            phoneticMatches(cleanNom, item.nom) ||
+            (item.nomFr ? phoneticMatches(cleanNom, item.nomFr) : false) ||
+            (item.nomAr ? phoneticMatches(cleanNom, item.nomAr) : false);
+          if (matchesAny) {
             const dist = haversineMeters(latitude, longitude, item.latitude, item.longitude);
             if (dist <= 30) {
               found = {
@@ -113,7 +130,7 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [nom, latitude, longitude, nonIdentifiee]);
+  }, [activeDuplicateQuery, latitude, longitude, nonIdentifiee]);
 
   const detectedZone = useMemo(
     () => detectCemeteryLocation(latitude, longitude),
@@ -130,73 +147,54 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
     setAllee(detected.allee);
   };
 
-  const handleCaptureGps = () => {
-    if (!navigator.geolocation) {
-      setGpsError(
-        'La géolocalisation n’est pas disponible sur cet appareil. Pointez manuellement sur la carte.',
-      );
-      return;
-    }
-
-    setGpsLoading(true);
-    setGpsError(null);
-
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        applyCoordinatesAndDetectZone(
-          Number(pos.coords.latitude.toFixed(6)),
-          Number(pos.coords.longitude.toFixed(6)),
-          Math.round(pos.coords.accuracy),
-        );
-        setGpsLoading(false);
-      },
-      (err) => {
-        setGpsLoading(false);
-        if (err.code === err.PERMISSION_DENIED) {
-          setGpsError(
-            'Accès GPS refusé par votre navigateur. Vous pouvez déplacer manuellement le marqueur sur la vue satellite.',
-          );
-        } else {
-          setGpsError(
-            'Impossible d’obtenir un signal GPS précis. Essayez à l’extérieur ou placez le marqueur sur la carte.',
-          );
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 15000,
-        maximumAge: 0,
-      },
-    );
-  };
+  const gpsBlocksSubmit = Boolean(
+    gpsSnapshot && (gpsSnapshot.isCalibrating || gpsSnapshot.accuracy !== null) && !gpsSnapshot.canSubmit,
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
+
+    if (gpsBlocksSubmit) {
+      setSubmitError(t('gpsBlockedHint'));
+      return;
+    }
 
     if (!detectedZone.insideCemetery) {
       setSubmitError(t('outsideCemeteryBlocked'));
       return;
     }
 
-    if (!nonIdentifiee && (nom.trim().length < 2 || prenom.trim().length < 2)) {
-      setSubmitError('Veuillez renseigner le nom et le prénom du défunt, ou cochez « Tombe sans nom ».');
+    const bi = buildBilingualPayload(identity);
+    if (!nonIdentifiee && !bi.hasValidIdentity) {
+      setSubmitError('Veuillez renseigner le nom et le prénom du défunt (en français ou en arabe), ou cochez « Tombe sans nom ».');
       return;
     }
 
     const regionCarre = allee.trim() ? `${secteur} - ${allee.trim()}` : secteur;
+    const effectiveGpsAccuracy = gpsSnapshot?.accuracy ?? gpsAccuracy ?? null;
     const payload = {
-      nom: nom.trim(),
-      prenom: prenom.trim(),
-      nomConjoint: nomConjoint.trim() || null,
+      nom: nonIdentifiee ? '' : bi.nom,
+      prenom: nonIdentifiee ? '' : bi.prenom,
+      nomConjoint: nonIdentifiee ? null : bi.nomConjoint,
+      nomFr: nonIdentifiee ? null : bi.nomFr,
+      nomAr: nonIdentifiee ? null : bi.nomAr,
+      prenomFr: nonIdentifiee ? null : bi.prenomFr,
+      prenomAr: nonIdentifiee ? null : bi.prenomAr,
+      nomConjointFr: nonIdentifiee ? null : bi.nomConjointFr,
+      nomConjointAr: nonIdentifiee ? null : bi.nomConjointAr,
+      notesFr: bi.notesFr,
+      notesAr: bi.notesAr,
+      langueReference: nonIdentifiee ? 'fr' : bi.langueReference,
       dateNaissance: nonIdentifiee ? null : dateNaissance || null,
       dateDeces: nonIdentifiee ? null : dateDeces || null,
       carre,
       regionCarre,
       latitude,
       longitude,
+      gpsAccuracy: effectiveGpsAccuracy,
       photoUrl: null,
-      notes: notes.trim() || null,
+      notes: bi.notes,
       nonIdentifiee,
     };
 
@@ -204,15 +202,25 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
       const queued = enqueueOfflineContribution(payload);
       const localTombe: Tombe = {
         id: queued.id,
-        nom: nonIdentifiee ? 'Tombe sans nom' : payload.nom.toUpperCase(),
+        nom: nonIdentifiee ? 'Tombe sans nom' : payload.nom,
         prenom: nonIdentifiee ? 'Non identifiée' : payload.prenom,
         nomConjoint: payload.nomConjoint,
+        nomFr: payload.nomFr,
+        nomAr: payload.nomAr,
+        prenomFr: payload.prenomFr,
+        prenomAr: payload.prenomAr,
+        nomConjointFr: payload.nomConjointFr,
+        nomConjointAr: payload.nomConjointAr,
+        notesFr: payload.notesFr,
+        notesAr: payload.notesAr,
+        langueReference: payload.langueReference,
         dateNaissance: payload.dateNaissance,
         dateDeces: payload.dateDeces,
         carre: payload.carre,
         regionCarre: payload.regionCarre,
         latitude: payload.latitude,
         longitude: payload.longitude,
+        gpsAccuracy: payload.gpsAccuracy,
         photoUrl: null,
         notes: payload.notes,
         statut: 'en_attente',
@@ -262,12 +270,12 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
 
   const handleReset = () => {
     setNonIdentifiee(false);
-    setNom('');
-    setPrenom('');
+    setIdentity(createEmptyBilingualValues(lang === 'ar' ? 'ar' : 'fr'));
+    setFormResetKey((k) => k + 1);
     setDateNaissance('');
     setDateDeces('');
-    setNotes('');
     setGpsAccuracy(null);
+    setGpsSnapshot(null);
     setCreatedResult(null);
     setSubmitError(null);
     setNearbyDuplicateWarning(null);
@@ -356,54 +364,15 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
 
               {!nonIdentifiee && (
                 <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label htmlFor="contrib-nom" className="block text-xs font-semibold text-[#27272A] mb-1.5">
-                        Nom de famille *
-                      </label>
-                      <input
-                        id="contrib-nom"
-                        type="text"
-                        required
-                        value={nom}
-                        onChange={(e) => setNom(e.target.value)}
-                        placeholder="Ex. BENALI"
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor="contrib-prenom" className="block text-xs font-semibold text-[#27272A] mb-1.5">
-                        Prénom *
-                      </label>
-                      <input
-                        id="contrib-prenom"
-                        type="text"
-                        required
-                        value={prenom}
-                        onChange={(e) => setPrenom(e.target.value)}
-                        placeholder="Ex. Mohamed"
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="contrib-conjoint" className="block text-xs font-semibold text-[#27272A] mb-1.5">
-                      Nom de famille du conjoint / Nom d&apos;épouse (Optionnel)
-                    </label>
-                    <input
-                      id="contrib-conjoint"
-                      type="text"
-                      value={nomConjoint}
-                      onChange={(e) => setNomConjoint(e.target.value)}
-                      placeholder="Ex. DAHMANE (ex. défunte BENCHERIF épouse DAHMANE)"
-                      className="w-full min-h-[44px] px-3.5 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
-                    />
-                    <p className="text-[11px] text-[#52525B] mt-1">
-                      Facilite la recherche des femmes mariées par leur nom de naissance ou le nom de famille du conjoint.
-                    </p>
-                  </div>
+                  <BilingualIdentityFields
+                    key={formResetKey}
+                    idPrefix="contrib"
+                    values={identity}
+                    onChange={setIdentity}
+                  />
+                  <p className="text-[11px] text-[#52525B]">
+                    Le nom du conjoint (optionnel) facilite la recherche des femmes mariées par leur nom de naissance ou le nom de famille du conjoint.
+                  </p>
 
                   {/* Nearby Duplicate Surname Warning within 30M */}
                   {nearbyDuplicateWarning && (
@@ -521,43 +490,57 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="contrib-notes" className="block text-xs font-semibold text-[#27272A] mb-1.5">
-                  Repère visuel (facultatif)
-                </label>
-                <input
-                  id="contrib-notes"
-                  type="text"
-                  maxLength={300}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Ex. Stèle en marbre blanc, 3e rangée près du cyprès"
-                  className="w-full min-h-[44px] px-3.5 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="contrib-notes-fr" className="block text-xs font-semibold text-[#27272A] mb-1.5">
+                    {t('bilingualNotesFrLabel')}
+                  </label>
+                  <input
+                    id="contrib-notes-fr"
+                    type="text"
+                    dir="ltr"
+                    lang="fr"
+                    maxLength={400}
+                    value={identity.notesFr ?? ''}
+                    onChange={(e) => setIdentity((prev) => ({ ...prev, notesFr: e.target.value }))}
+                    placeholder="Ex. Stèle en marbre blanc, 3e rangée près du cyprès"
+                    className="w-full min-h-[44px] px-3.5 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="contrib-notes-ar" className="block text-xs font-semibold text-[#27272A] mb-1.5">
+                    {t('bilingualNotesArLabel')}
+                  </label>
+                  <input
+                    id="contrib-notes-ar"
+                    type="text"
+                    dir="rtl"
+                    lang="ar"
+                    maxLength={400}
+                    value={identity.notesAr ?? ''}
+                    onChange={(e) => setIdentity((prev) => ({ ...prev, notesAr: e.target.value }))}
+                    placeholder="مثال: شاهد رخامي أبيض، الصف الثالث قرب السرو"
+                    className="w-full min-h-[44px] px-3.5 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
+                  />
+                </div>
               </div>
             </fieldset>
 
-            {/* Section 3: Position GPS */}
+            {/* Section 3: Position GPS & Calibration Terrain */}
             <fieldset className="space-y-3">
               <legend className="text-base font-semibold text-[#18181B] pb-2 border-b border-[#EFECE6] w-full">
                 3. Position GPS exacte
               </legend>
 
-              <button
-                type="button"
-                onClick={handleCaptureGps}
-                disabled={gpsLoading}
-                className="w-full min-h-[48px] px-4 py-2.5 bg-[#14532D]/10 hover:bg-[#14532D]/15 border border-[#14532D]/30 text-[#14532D] rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                <LocateFixed className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {gpsLoading
-                    ? 'Capture de votre position GPS…'
-                    : 'Utiliser ma position GPS actuelle'}
-                </span>
-              </button>
-
-              {gpsError && <p className="text-xs text-[#991B1B]">{gpsError}</p>}
+              <GpsCalibrationPanel
+                onPositionUpdate={({ latitude: lat, longitude: lng, accuracy }) =>
+                  applyCoordinatesAndDetectZone(lat, lng, accuracy)
+                }
+                onConfirmPosition={({ latitude: lat, longitude: lng, accuracy }) =>
+                  applyCoordinatesAndDetectZone(lat, lng, accuracy)
+                }
+                onSnapshotChange={setGpsSnapshot}
+              />
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#3F3F46] bg-[#F7F6F2] border border-[#E4E2DC] rounded-xl px-3.5 py-2.5">
                 <div className="inline-flex items-center gap-1.5 font-mono tabular-nums">
@@ -617,10 +600,16 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
               </div>
             )}
 
+            {gpsBlocksSubmit && (
+              <div className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FCD34D] text-xs font-medium text-[#92400E]">
+                {t('gpsBlockedHint')}
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full min-h-[50px] px-5 py-3 bg-[#14532D] hover:bg-[#166534] text-white text-sm font-semibold rounded-xl transition-colors disabled:opacity-60 cursor-pointer"
+              disabled={submitting || gpsBlocksSubmit}
+              className="w-full min-h-[50px] px-5 py-3 bg-[#14532D] hover:bg-[#166534] text-white text-sm font-semibold rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {submitting ? t('savingDb') : t('saveTombBtn')}
             </button>
