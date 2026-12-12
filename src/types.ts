@@ -14,6 +14,7 @@ export interface Tombe {
   notes: string | null;
   statut: TombeStatut;
   cibleTombeId?: string | null;
+  nomConjoint?: string | null;
   dateAjout: string;
 }
 
@@ -162,7 +163,8 @@ export type AdminAuditAction =
   | 'admin_revoque'
   | 'sync_supabase'
   | 'bot_keepalive'
-  | 'reperes_modifies';
+  | 'reperes_modifies'
+  | 'export_csv';
 
 export interface AdminAuditEntry {
   id: string;

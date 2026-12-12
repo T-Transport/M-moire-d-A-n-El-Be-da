@@ -52,6 +52,12 @@ import {
   preloadCemeteryMapTiles,
   type TilePreloadProgress,
 } from '../lib/tilePreloader.ts';
+import {
+  isValidLatLng,
+  safeFitBounds,
+  safeFlyTo,
+  safePanTo,
+} from '../lib/leafletSafe.ts';
 
 interface CemeteryMapProps {
   tombes: Tombe[];
@@ -282,6 +288,12 @@ export function CemeteryMap({
   const userLayerRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const hasFittedGuidanceRef = useRef<string | null>(null);
+  const lastSizeRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pendingViewRef = useRef<
+    | { type: 'fly'; center: [number, number]; zoom: number; options?: L.ZoomPanOptions }
+    | { type: 'bounds'; bounds: L.LatLngBounds; options?: L.FitBoundsOptions }
+    | null
+  >(null);
 
   const contributeRef = useRef({ contributeMode, spotlightCarre, onPlaceDraftPin });
   contributeRef.current = { contributeMode, spotlightCarre, onPlaceDraftPin };
@@ -408,14 +420,29 @@ export function CemeteryMap({
       setBoundaryNotice(null);
       setBaseLayer('satellite');
       if (map.getZoom() < 18) {
-        map.flyTo([lat, lng], 19, { duration: 0.45 });
+        safeFlyTo(map, [lat, lng], 19, { duration: 0.45 });
       }
       placePin(lat, lng);
     };
     map.on('click', handleMapClick);
 
+    const initialSize = map.getSize();
+    lastSizeRef.current = { x: initialSize.x, y: initialSize.y };
+
     const observer = new ResizeObserver(() => {
-      map.invalidateSize();
+      const wasZero = lastSizeRef.current.x <= 0 || lastSizeRef.current.y <= 0;
+      map.invalidateSize({ animate: false });
+      const nextSize = map.getSize();
+      lastSizeRef.current = { x: nextSize.x, y: nextSize.y };
+      if (wasZero && nextSize.x > 0 && nextSize.y > 0 && pendingViewRef.current) {
+        const pending = pendingViewRef.current;
+        pendingViewRef.current = null;
+        if (pending.type === 'fly') {
+          safeFlyTo(map, pending.center, pending.zoom, pending.options);
+        } else {
+          safeFitBounds(map, pending.bounds, pending.options);
+        }
+      }
     });
     observer.observe(containerRef.current);
 
@@ -459,11 +486,18 @@ export function CemeteryMap({
       const baseName = extractBaseCarreName(spotlightCarre);
       const zone = CEMETERY_ZONES.find((z) => z.name === baseName);
       if (zone && !/^À côté du /i.test(spotlightCarre)) {
-        map.fitBounds(L.latLngBounds(zone.coordinates), { padding: [36, 36], maxZoom: 20 });
+        const bounds = L.latLngBounds(zone.coordinates);
+        const applied = safeFitBounds(map, bounds, { padding: [36, 36], maxZoom: 20 });
+        if (!applied) {
+          pendingViewRef.current = { type: 'bounds', bounds, options: { padding: [36, 36], maxZoom: 20 } };
+        }
       }
     } else if (contributeMode && !spotlightCarre) {
       setShowZones(true);
-      map.flyTo(CEMETERY_CENTER, 17, { duration: 0.45 });
+      const applied = safeFlyTo(map, CEMETERY_CENTER, 17, { duration: 0.45 });
+      if (!applied) {
+        pendingViewRef.current = { type: 'fly', center: CEMETERY_CENTER, zoom: 17, options: { duration: 0.45 } };
+      }
     }
   }, [contributeMode, spotlightCarre]);
 
@@ -480,7 +514,10 @@ export function CemeteryMap({
     setShowZones(true);
 
     const bounds = L.latLngBounds(matchedPolygons.flatMap((z) => z.coordinates));
-    map.fitBounds(bounds, { padding: [56, 56], maxZoom: 18 });
+    const applied = safeFitBounds(map, bounds, { padding: [56, 56], maxZoom: 18 });
+    if (!applied) {
+      pendingViewRef.current = { type: 'bounds', bounds, options: { padding: [56, 56], maxZoom: 18 } };
+    }
   }, [matchingCarresKey, contributeMode, selectedTombe]);
 
   // Render real Cimetière d'Aïn El Beïda perimeter & 103 visible Carrés with spotlight & matching-zone highlights
@@ -609,7 +646,11 @@ export function CemeteryMap({
     const baseName = extractBaseCarreName(activeCarreFilter);
     const zone = CEMETERY_ZONES.find((z) => z.name === baseName);
     if (zone) {
-      map.fitBounds(L.latLngBounds(zone.coordinates), { padding: [48, 48], maxZoom: 19 });
+      const bounds = L.latLngBounds(zone.coordinates);
+      const applied = safeFitBounds(map, bounds, { padding: [48, 48], maxZoom: 19 });
+      if (!applied) {
+        pendingViewRef.current = { type: 'bounds', bounds, options: { padding: [48, 48], maxZoom: 19 } };
+      }
     }
   }, [activeCarreFilter, contributeMode]);
 
@@ -620,6 +661,7 @@ export function CemeteryMap({
     markersGroup.clearLayers();
 
     tombes.forEach((tombe) => {
+      if (!isValidLatLng(tombe.latitude, tombe.longitude)) return;
       const isSelected = !contributeMode && selectedTombe?.id === tombe.id;
       const inSpotlight = !contributeMode ? true : !spotlightCarre || tombe.carre === spotlightCarre;
       const marker = L.marker([tombe.latitude, tombe.longitude], {
@@ -631,7 +673,7 @@ export function CemeteryMap({
       marker.bindTooltip(
         tombe.statut === 'non_identifiee'
           ? `${t('unnamedTombTitle')} — ${formatZone(tombe.carre)}`
-          : `${tombe.nom} ${tombe.prenom} — ${formatZone(tombe.carre)}`,
+          : `${tombe.nom} ${tombe.prenom}${tombe.nomConjoint ? ` (${t('spouseShortPrefix')}${tombe.nomConjoint})` : ''} — ${formatZone(tombe.carre)}`,
         {
           direction: 'top',
           offset: [0, isSelected ? -38 : -28],
@@ -731,6 +773,7 @@ export function CemeteryMap({
     }
 
     unnamedInSpotlight.forEach((tombe) => {
+      if (!isValidLatLng(tombe.latitude, tombe.longitude)) return;
       const marker = L.marker([tombe.latitude, tombe.longitude], {
         icon: createTombPinIcon('non_identifiee', false),
         zIndexOffset: 300,
@@ -878,6 +921,8 @@ export function CemeteryMap({
       }).addTo(draftGroup);
     }
 
+    if (!isValidLatLng(draftPin.lat, draftPin.lng)) return;
+
     const marker = L.marker([draftPin.lat, draftPin.lng], {
       draggable: true,
       icon: createDraftTombPinIcon(),
@@ -908,16 +953,25 @@ export function CemeteryMap({
     });
 
     marker.addTo(draftGroup);
-    map.panTo([draftPin.lat, draftPin.lng], { animate: true });
+    safePanTo(map, [draftPin.lat, draftPin.lng], { animate: true });
   }, [contributeMode, draftPin, onPlaceDraftPin, lang]);
 
   // Fly to selected tomb when selection changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !selectedTombe || contributeMode) return;
-    map.flyTo([selectedTombe.latitude, selectedTombe.longitude], 19, {
+    if (!isValidLatLng(selectedTombe.latitude, selectedTombe.longitude)) return;
+    const applied = safeFlyTo(map, [selectedTombe.latitude, selectedTombe.longitude], 19, {
       duration: 0.65,
     });
+    if (!applied) {
+      pendingViewRef.current = {
+        type: 'fly',
+        center: [selectedTombe.latitude, selectedTombe.longitude],
+        zoom: 19,
+        options: { duration: 0.65 },
+      };
+    }
   }, [selectedTombe?.id, contributeMode]);
 
   // Render live user GPS marker and accuracy ring
@@ -926,7 +980,7 @@ export function CemeteryMap({
     if (!userGroup) return;
     userGroup.clearLayers();
 
-    if (!userPosition) return;
+    if (!userPosition || !isValidLatLng(userPosition.latitude, userPosition.longitude)) return;
 
     L.circle([userPosition.latitude, userPosition.longitude], {
       radius: Math.min(Math.max(userPosition.accuracy, 3), 120),
@@ -959,7 +1013,14 @@ export function CemeteryMap({
     if (!routeGroup || !map) return;
     routeGroup.clearLayers();
 
-    if (!guidanceActive || !selectedTombe || !userPosition || contributeMode) {
+    if (
+      !guidanceActive ||
+      !selectedTombe ||
+      !userPosition ||
+      contributeMode ||
+      !isValidLatLng(userPosition.latitude, userPosition.longitude) ||
+      !isValidLatLng(selectedTombe.latitude, selectedTombe.longitude)
+    ) {
       setRouteDistanceMeters(null);
       hasFittedGuidanceRef.current = null;
       return;
@@ -994,7 +1055,7 @@ export function CemeteryMap({
         [userPosition.latitude, userPosition.longitude],
         [selectedTombe.latitude, selectedTombe.longitude],
       );
-      map.fitBounds(bounds, { padding: [64, 64], maxZoom: 19 });
+      safeFitBounds(map, bounds, { padding: [64, 64], maxZoom: 19 });
     }
 
     if (straightDist > 40 && straightDist < 50000 && navigator.onLine) {
@@ -1006,7 +1067,10 @@ export function CemeteryMap({
           const route = data?.routes?.[0];
           const coords: [number, number][] | undefined = route?.geometry?.coordinates;
           if (!coords || coords.length < 2) return;
-          const latLngs: [number, number][] = coords.map(([lng, lat]) => [lat, lng]);
+          const latLngs: [number, number][] = coords
+            .map(([lng, lat]) => [lat, lng] as [number, number])
+            .filter(([lat, lng]) => isValidLatLng(lat, lng));
+          if (latLngs.length < 2) return;
           routeGroup.clearLayers();
           L.polyline(latLngs, {
             color: '#14532D',
@@ -1033,7 +1097,7 @@ export function CemeteryMap({
   }, [guidanceActive, selectedTombe, userPosition, contributeMode]);
 
   const handleRecenter = () => {
-    mapRef.current?.flyTo(CEMETERY_CENTER, CEMETERY_DEFAULT_ZOOM, { duration: 0.5 });
+    safeFlyTo(mapRef.current, CEMETERY_CENTER, CEMETERY_DEFAULT_ZOOM, { duration: 0.5 });
   };
 
   const handlePreloadOfflineTiles = async () => {

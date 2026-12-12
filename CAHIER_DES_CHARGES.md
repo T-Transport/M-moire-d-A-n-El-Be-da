@@ -1,166 +1,72 @@
-# Cahier des Charges — Application Web « Mémoire d'Aïn El Beïda » (`ذاكرة عين البيضاء`)
-
-**Version :** 2.5  
-**Objet :** Cartographie interactive hors-ligne, recherche privée bilingue FR/AR, guidage par points de repère & GPS, contribution citoyenne modérée et gestion multi-administrateurs pour le **Cimetière d'Aïn El Beïda (Oran, Algérie)**  
-**Conformité :** Loi algérienne n° 18-07 relative à la protection des données à caractère personnel  
-**Modèle économique :** 100 % gratuit (zéro abonnement, infrastructure Free Tier & Open Source)
-
----
-
-## 1. Contexte, Initiative Citoyenne et Objectifs
-
-### 1.1 Contexte et Mission
-Le cimetière d'Aïn El Beïda à Oran s'étend sur environ **130 hectares** organisés en **103 carrés délimités** par les allées piétonnes existantes (périmètre géographique réel centré autour de `35.6608, -0.6612`).  
-**Mémoire d'Aïn El Beïda** est une **initiative citoyenne gratuite** conçue pour aider les familles et les visiteurs à localiser facilement les sépultures de leurs proches, même sans connexion Internet sur place.
-
-### 1.2 Principes Fondamentaux et Protection de la Vie Privée (Loi n° 18-07)
-- **Données strictement limitées aux défunts** : seuls le nom, le prénom, les dates (naissance/décès), l'emplacement (carré, secteur/allée, coordonnées GPS) et un éventuel repère visuel textuel sont affichés.
-- **Aucune donnée personnelle de personnes vivantes** : aucun numéro de téléphone, adresse privée ou exploitation commerciale.
-- **Zéro photo dans l'application** : la fonctionnalité photo est définitivement désactivée côté interface et côté serveur (`photo_url = null`) afin de garantir le respect des lieux et éviter toute présence involontaire de visiteurs sur une image.
-- **Protection stricte du registre** : aucun accès direct du navigateur à la base de données ; toute recherche passe exclusivement par le serveur, exige un nom de famille (2 caractères minimum), limite les résultats à **20 fiches maximum** et applique une **limitation du nombre de requêtes** par adresse IP.
-- **Droit de rectification et de suppression** : un formulaire dédié dans la section *À propos & Contact* permet à tout membre d'une famille de signaler une erreur, une anomalie ou de demander la suppression d'une fiche, traitée en priorité par les administrateurs.
+# Cahier des Charges & Spécifications Techniques — Version 3.2
+**Application Web :** « Mémoire d'Aïn El Beïda » (`ذاكرة عين البيضاء`)  
+**Cible :** Cimetière d'Aïn El Beïda (Oran, Algérie — ~130 hectares, 103 carrés délimités)  
+**Conformité légale :** Loi algérienne n° 18-07 relative à la protection des données à caractère personnel  
+**Licence & Modèle :** 100 % gratuit, non commercial, résilient (Supabase PostgreSQL + Sauvegarde locale de secours)
 
 ---
 
-## 2. Profils Utilisateurs, Rôles et Permissions
+## Journal des Modifications (Changelog)
+- **Version 3.2 (Décembre 2026)** :
+  - **Nom de famille du conjoint / Nom d'épouse (`nom_conjoint`)** : ajout du champ facultatif sur l'ensemble des formulaires (ajout direct, contribution, proposition de modification, fiche détaillée, administration), prise en compte dans la recherche phonétique FR/AR en ligne et hors-ligne (y compris requêtes combinées), et affichage explicite dans les résultats de recherche, la fiche détaillée, « Mes proches sauvegardés », les infobulles cartographiques, les exports hors-ligne (PNG, HTML, QR code, CSV) et l'espace de modération.
+  - **Fusion en masse atomique & source de vérité Supabase** : création de la route atomique `POST /api/admin/tombes/bulk-merge` gérant la résolution des chaînes de doublons en une seule requête (évitant tout dépassement de quota), et sécurisation de la synchronisation au démarrage pour que Supabase reste l'unique source de vérité sans jamais recréer de fiches supprimées ou fusionnées.
+  - **Sécurité cartographique Leaflet** : ajout de garde-fous de coordonnées finies et de visibilité de conteneur (`leafletSafe.ts` + `ResizeObserver`) éliminant les erreurs `Invalid LatLng (NaN, NaN)` lors des bascules liste/carte sur mobile.
+  - **Téléchargement direct du Cahier des Charges** : exposition de la route `/api/cahier-des-charges` depuis l'espace administrateur.
+- **Version 3.0 (Décembre 2026)** :
+  - Séparation des statuts (`valide`, `en_attente`, `non_identifiee`) et propositions de modification ciblées (`cibleTombeId`), détection spatiale des doublons et normalisation phonétique FR/AR avec gestion des particules.
+  - Renforcement vie privée (hachage IP HMAC-SHA256, corbeille 30 jours et anonymisation Loi 18-07 à 7 jours, suppression définitive des photos).
+  - Résilience PWA hors-ligne, tuiles locales SVG auto-hébergées, exports carte HD + QR code autonome, bot keep-alive Supabase 24h et vérification d'intégrité SHA-256.
 
-| Rôle | Accès | Permissions détaillées |
+---
+
+## 1. Exigences Fonctionnelles et Numérotées (REQ-01 à REQ-26)
+
+### Module 1 : Recherche, Conjoint et Consultation (REQ-01 à REQ-08)
+- **REQ-01** : Interface bilingue instantanée `FR ↔ العربية` avec bascule automatique de direction (LTR / RTL) et traduction des carrés et secteurs.
+- **REQ-02** : La recherche phonétique associe automatiquement les graphies françaises et arabes (`بن علي` ↔ `BENALI`, `قدور` ↔ `KADDOUR`, etc.) en neutralisant les voyelles brèves et les particules (`ben`, `ould`, `el`, `ابن`, `بن`, `ولد`, `ال`).
+- **REQ-03** : La recherche nécessite au moins 2 caractères sur le nom (ou un lien UUID direct) afin de protéger la vie privée des familles et d'interdire l'affichage complet du registre. Les sépultures non identifiées (`non_identifiee`) et les propositions de modification en attente (`cibleTombeId`) sont strictement exclues de la recherche publique.
+- **REQ-04** : **Nom du conjoint / Nom d'épouse (`nomConjoint`)** : champ facultatif facilitant la recherche des femmes mariées connues sous le nom marital (ex. défunte `BENCHERIF`, nom du conjoint `DAHMANE`). Ce champ est recherché phonétiquement (en ligne comme en mode hors-ligne) et affiché dans les résultats de recherche, la fiche détaillée, les favoris, les infobulles de la carte et les exports.
+- **REQ-05** : Les homonymes (personnes ayant les mêmes noms et prénoms) sont conservés distinctement et identifiables grâce à leurs dates de naissance, dates de décès et nom du conjoint.
+- **REQ-06** : La recherche publique est plafonnée à **1000 résultats maximum** (`MAX_PUBLIC_SEARCH_RESULTS = 1000`) avec regroupement par carrés correspondants.
+- **REQ-07** : La section « Mes proches sauvegardés » permet de stocker jusqu'à 10 fiches dans le navigateur (`localStorage`) consultables à 100 % hors-ligne.
+- **REQ-08** : Génération instantanée d'exports hors-ligne autonomes : affiche HD (PNG) avec QR code intégré, carte interactive autonome (`.html`), résumé texte QR `geo:lat,lng` et lien de partage autonome (`#carte=...`).
+
+### Module 2 : Carte Interactive, Repères et Guidage (REQ-09 à REQ-13)
+- **REQ-09** : La carte interactive Leaflet modélise le périmètre réel du cimetière d'Aïn El Beïda (Oran) et ses 103 carrés numérotés, avec sécurisation des opérations de centrage sur conteneurs masqués (`leafletSafe.ts` + `ResizeObserver`).
+- **REQ-10** : Les repères clés (Entrées, Mosquée, Parkings, Points d'eau, Allées principales) sont administrables sur la carte et intégrés aux instructions d'orientation textuelles.
+- **REQ-11** : Le guidage piéton GPS en temps réel calcule la distance, l'orientation et le temps de marche estimé vers la sépulture, avec lien de secours Google Maps.
+- **REQ-12** : Les tuiles locales SVG auto-hébergées (`/api/tiles/:z/:x/:y.svg`) assurent la cartographie sans dépendance critique, complétées par une vue satellite optionnelle pour le calage terrain et un préchargement hors-ligne.
+- **REQ-13** : En mode hors-ligne, un indicateur dédié informe l'utilisateur et les contributions saisies sont mises en file d'attente locale puis synchronisées automatiquement dès le retour de la connexion.
+
+### Module 3 : Contributions Publiques et Modération (REQ-14 à REQ-18)
+- **REQ-14** : Tout visiteur peut pointer une tombe dans les limites du cimetière, identifier une tombe « sans nom » (visible au zoom $\ge 18$ dans un carré ciblé) ou proposer une modification sur une fiche existante (y compris ajout/correction du nom du conjoint).
+- **REQ-15** : Les propositions de modification et nouvelles fiches sont modérées par un administrateur ; les actualisations temps réel sont diffusées via Server-Sent Events (`/api/tombes/stream`).
+- **REQ-16** : L'analyse des doublons croise noms normalisés, dates de naissance/décès (préservant les homonymes aux dates distinctes) et proximité GPS (`< 3,5 m` ou `< 8 m` à nom identique), avec alerte en amont lors des ajouts publics.
+- **REQ-17** : L'espace administrateur offre la validation/modification en un clic, la comparaison côte à côte des propositions, la fusion individuelle et la **fusion en masse atomique** (`/api/admin/tombes/bulk-merge`) avec résolution des chaînes de doublons.
+- **REQ-18** : Toute suppression ou fusion archive la fiche d'origine (et l'instantané pré-fusion) dans la Corbeille pendant 30 jours (ou 7 jours avec anonymisation pour motif Loi 18-07), avec restauration en un clic.
+
+### Module 4 : Sécurité, Vie Privée, Synchronisation et Anti-Abus (REQ-19 à REQ-26)
+- **REQ-19** : **Conformité Loi n° 18-07** : aucune photo n'est collectée ni stockée (`photo_url` désactivé). Seules les coordonnées strictement nécessaires aux signalements (purgés après traitement) et aux comptes administrateurs sont conservées.
+- **REQ-20** : Les adresses IP sont hachées cryptographiquement côté serveur (HMAC-SHA256 avec sel éphémère en mémoire) uniquement pour la limitation de débit en fenêtre glissante.
+- **REQ-21** : Limitation de débit stricte par route (`searchRateLimit` : 25/min, `contributionRateLimit` : 30/15 min, `messageRateLimit` : 10/15 min, `adminRateLimit` : 120/5 min) et validation stricte des champs côté serveur.
+- **REQ-22** : Authentification administrateur exclusive via Firebase Auth (vérification JWT côté serveur) couplée à une liste blanche d'administrateurs gérée par le propriétaire.
+- **REQ-23** : **Source de vérité Supabase** : les sauvegardes locales (`data/tombes.json`) servent uniquement de miroir de secours ; seules les modifications explicitement effectuées hors-ligne (`pendingUpsertIds` / `pendingDeleteIds`) sont poussées lors de la reconnexion, empêchant toute réapparition de fiches supprimées ou fusionnées.
+- **REQ-24** : Export complet JSON avec contrôle d'intégrité SHA-256, test de restauration vérifié, export CSV (incluant `nomConjoint`) et téléchargement direct du Cahier des Charges (`/api/cahier-des-charges`).
+- **REQ-25** : Bot anti-pause Supabase automatique toutes les 24h (plus déclencheur webhook sécurisé `POST /api/cron/keepalive` protégé par `KEEPALIVE_CRON_SECRET`) afin de maintenir le projet Free Tier actif.
+- **REQ-26** : Journal d'audit administrateur traçant chaque action de modération, fusion, restauration, gestion de repères, synchronisation et demande Loi n° 18-07.
+
+---
+
+## 2. Critères d'Acceptation (Acceptance Criteria)
+
+| Exigence | Critère de Validation | Statut |
 | :--- | :--- | :--- |
-| **Visiteur / Famille** | Public (sans compte) | Lancer une recherche phonétique FR/AR par nom de famille (20 résultats max, uniquement les fiches validées), distinguer les homonymes grâce aux dates de naissance et de décès, consulter la fiche et l'itinéraire par points de repère, activer le guidage GPS piéton, enregistrer jusqu'à **10 proches en favoris privés hors-ligne** sur son téléphone, télécharger la carte HD (PNG), la carte interactive autonome (.html) ou un **QR Code lisible hors-ligne**, et envoyer un signalement / demande Loi 18-07. |
-| **Contributeur / Bénévole** | Public (sans compte) | Pointer une tombe sur la carte (en cliquant sur un carré, sur un croissant, sur une tombe « sans nom » visible au zoom fort dans le carré, ou partout dans le périmètre géographique du cimetière — les tombes hors carré étant rattachées automatiquement *"À côté du Carré XX"*), remplir la fiche ou proposer une modification. **Toute contribution est enregistrée immédiatement en temps réel, puis publiée immédiatement sur la carte publique dès validation par un administrateur.** |
-| **Administrateur délégué** | Authentifié (Compte Google autorisé via Firebase Auth) | Accéder à l'espace Administration verrouillé : valider/publier en un clic les nouvelles fiches, identifications et modifications (comparatif côte à côte), modifier ou supprimer une fiche (archivage automatique 30 jours en Corbeille), fusionner des doublons avec annulation possible, restaurer depuis la Corbeille, consulter l'historique d'actions (filtre Loi 18-07), traiter les messages/signalements, déclencher ou suivre la synchronisation Supabase, et exporter le registre CSV. |
-| **Administrateur principal (Propriétaire)** | Authentifié (`fellatarik@gmail.com`) | Toutes les permissions d'un administrateur délégué **plus** la gestion des comptes administrateurs autorisés (ajout par adresse e-mail Google et révocation). Le compte propriétaire principal est protégé contre toute suppression ou auto-révocation. |
+| **AC-01** | La recherche publique retourne au maximum 1000 fiches, exige au moins 2 caractères sur le nom, et exclut les fiches sans nom ou propositions ciblées. | Validé |
+| **AC-02** | La recherche phonétique associe le nom du défunt et le nom du conjoint (`nom_conjoint`) et affiche ce dernier clairement dans les résultats et fiches détaillées. | Validé |
+| **AC-03** | La fusion en masse des doublons s'exécute atomiquement via `/api/admin/tombes/bulk-merge` et reste définitivement persistée après redémarrage ou reconnexion. | Validé |
+| **AC-04** | La carte Leaflet gère sans erreur `Invalid LatLng (NaN, NaN)` les changements d'onglet mobile, le zoom et les coordonnées invalides. | Validé |
+| **AC-05** | Le déclencheur `/api/cron/keepalive` répond `200 OK` uniquement avec un jeton `KEEPALIVE_CRON_SECRET` valide et la route `/api/cahier-des-charges` fournit la documentation à jour. | Validé |
+| **AC-06** | L'interface s'affiche correctement en mode RTL (arabe) et LTR (français) sur mobile et bureau. | Validé |
 
 ---
-
-## 3. Fonctionnalités Détaillées par Module
-
-### 3.1 Recherche Privée Bilingue FR / عربي (RTL)
-- **Interface bilingue complète** avec bascule instantanée `FR ↔ العربية` et adaptation automatique de la direction de lecture (LTR / RTL).
-- **Recherche phonétique tolérante** : associe automatiquement les écritures arabes et françaises (`بن علي` ↔ `BENALI` ↔ `Ben Ali`, `قدور` ↔ `KADDOUR`, etc.).
-- **Filtres combinables** : Nom de famille (obligatoire, ≥ 2 caractères), Prénom (facultatif), Carré (`Carré 01` à `Carré 103`), Secteur/Zone, Année de décès.
-- **Homonymes conservés et distingués** : les personnes portant le même nom et prénom sont conservées ; leurs **dates de naissance et de décès** sont mises en évidence comme critère clé de distinction dans la liste des résultats et dans l'espace administrateur.
-- **Protection anti-extraction du registre** :
-  - Seules les tombes `statut = 'valide'` sont retournées au public.
-  - Plafond strict de **20 résultats maximum** par recherche (avec bandeau invitant à préciser le prénom, le carré ou l'année si plus de 20 concordances existent).
-  - Limitation serveur stricte (`25` recherches par minute et par IP).
-
-### 3.2 Carte Interactive Auto-Hébergée, Points de Repère & Guidage
-- **Fond de carte hors-ligne conforme et auto-hébergé** :
-  - La vue **Plan local** est servie directement par notre propre serveur (`GET /api/tiles/:z/:x/:y.svg`) : tuiles vectorielles SVG ultra-légères dessinant le périmètre réel du cimetière, les 103 carrés numérotés, les grandes allées et les points de repère.
-  - **Aucune collecte massive de tuiles tierces** : le préchargement hors-ligne PWA ne télécharge que nos propres tuiles `/api/tiles/...`. La vue **Satellite** reste disponible en option en ligne uniquement.
-- **Grands points de repère du cimetière (carte + guidage)** :
-  - Affichés sur la carte (activables/désactivables via le bouton **Repères**) avec des libellés fonctionnels clairs sans noms inventés : **Entrée principale (Nord-Ouest)**, **Accès Est**, **Accès Sud**, **Mosquée / Salle de prière**, **Parkings (Principal et Est)**, **Points d'eau (Ouest, Centre, Sud, Est)** et **Grandes allées internes**.
-  - **Guidage par points de repère** intégré sur chaque fiche défunt et dans la bannière de guidage (ex. : *« Entrez par Entrée principale (Nord-Ouest), puis suivez la Grande allée centrale vers Carré 05 · Repère proche : Point d'eau Ouest à 65 m »*), idéal pour les personnes âgées ou sans GPS.
-- **Guidage piéton GPS temps réel (« M'y conduire »)** : suivi continu de la position, distance restante, temps de marche estimé, cap cardinal, tracé OSRM avec repli ligne directe hors-ligne, et ouverture directe dans Google Maps.
-
-### 3.3 Section « Mes Proches Sauvegardés » (Favoris Privés Hors-Ligne)
-- Chaque famille peut sauvegarder jusqu'à **10 proches maximum** directement dans la mémoire privée de son téléphone (`localStorage`), **sans créer de compte** et sans aucun envoi au serveur.
-- Les fiches sauvegardées apparaissent dans un encart dédié **« Mes proches sauvegardés (X/10) »** accessible en un clic pour rouvrir la fiche, la localisation sur la carte et le guidage, **même sans réseau**.
-
-### 3.4 Export Hors-Ligne & Génération de QR Code
-- **Image HD de la carte + résultats (PNG)** : plan complet des 103 carrés, marqueurs numérotés et QR Code intégré, prêt à partager sur WhatsApp ou à imprimer.
-- **Carte interactive autonome (`.html`)** : fichier autonome ouvrable hors-ligne dans n'importe quel navigateur sans lancer l'application.
-- **QR Code 100 % hors-ligne** (mode texte GPS lisible directement par la caméra sans Internet ni application, ou mode lien autonome `#carte=...`).
-
-### 3.5 Contribution Citoyenne, Périmètre Géographique & Tombes « Sans Nom »
-- **Tous les symboles de croissant (`☪`) sont des tombes renseignables** dans les limites géographiques du cimetière d'Aïn El Beïda.
-- **Gestion hors carré dans le périmètre** : tout point situé à l'intérieur du périmètre géographique du cimetière mais en dehors d'un carré numéroté est accepté et automatiquement désigné **« À côté du Carré XX »** (carré le plus proche). Tout point hors du périmètre du cimetière est bloqué.
-- **Tombes « sans nom » visibles uniquement au zoom dans un carré précis** : en mode contribution, lorsqu'un visiteur zoome fortement (`zoom ≥ 18`) à l'intérieur d'un carré précis, les tombes `non_identifiee` déjà recensées dans ce carré apparaissent en marqueurs gris cliquables (via `GET /api/tombes/unnamed?carre=...`, qui ne divulgue jamais de tombes identifiées). Le visiteur peut cliquer dessus pour l'identifier directement au lieu de créer un doublon.
-- **Publication immédiate dès validation administrateur** :
-  - Toute nouvelle tombe, tombe sans nom, identification ou proposition de modification soumise par le public est enregistrée immédiatement en temps réel avec le statut `en_attente`.
-  - Elle n'apparaît pas dans la recherche publique tant qu'un administrateur ne l'a pas vérifiée.
-  - Dès que l'administrateur clique sur **Valider**, la fiche est publiée et synchronisée **immédiatement en temps réel** (flux SSE) avec message de confirmation sur les écrans connectés.
-
-### 3.6 Sauvegarde de Secours Automatique & Synchronisation Temps Réel
-- **Double résilience des données** :
-  - Base principale : **Supabase (PostgreSQL)** via l'API serveur sécurisée (zéro clé côté navigateur).
-  - **Sauvegarde de secours locale automatique** (`data/tombes.json` + `data/sync_state.json`) : chaque écriture réussie sur Supabase est automatiquement mise en miroir localement ; si Supabase n'est pas encore connecté ou est temporairement inaccessible, l'application bascule automatiquement sur la sauvegarde de secours locale sans aucune perte de données.
-- **Resynchronisation automatique & manuelle** : dès le démarrage du serveur, à la reconnexion ou via le bouton **« Synchroniser maintenant »** dans l'espace Administration, les fiches en attente de synchronisation sont envoyées vers Supabase (`upsert`) avec confirmation visuelle et diffusion temps réel (SSE).
-- **Bot automatique 24h (Anti-mise en pause Supabase)** :
-  - Un bot serveur intégré (`supabaseKeepAliveBot`) se connecte automatiquement à la base Supabase **toutes les 24 heures**, vérifie et synchronise les données locales et distantes, et effectue une **opération d'écriture SQL idempotente (sans modifier aucune donnée)** même lorsque les données sont strictement identiques.
-  - Cette activité régulière (lecture + écriture toutes les 24h) garantit que le projet **Supabase Free Tier reste toujours actif** et n'est jamais mis en pause automatiquement pour inactivité.
-  - Pilotable à tout moment depuis l'espace Administrateur (*Lancer le bot 24h*, horodatage du dernier et du prochain passage) et compatible avec un planificateur externe via la route sécurisée `POST /api/cron/keepalive` (`KEEPALIVE_CRON_SECRET`).
-- **File hors-ligne navigateur** : si le téléphone du contributeur n'a pas de réseau au cimetière, sa contribution est mise en file d'attente locale et envoyée automatiquement dès le retour de la connexion.
-
-### 3.7 Espace Administrateur Verrouillé, Corbeille (30 jours) & Historique
-- **Accès strictement verrouillé** : connexion Google obligatoire (Firebase Auth) + vérification serveur du jeton JWT et de la liste blanche multi-administrateurs (`fellatarik@gmail.com` + comptes délégués).
-- **Onglets d'administration** :
-  1. **À valider** : file des nouvelles fiches, identifications de tombes sans nom et propositions de modifications (comparatif côte à côte) avec validation et publication immédiate en un clic.
-  2. **Toutes les fiches** : recherche complète, édition (y compris coordonnées GPS et statut), export CSV UTF-8.
-  3. **Doublons** : détection automatique (proximité < 4 m ou noms similaires, en préservant les homonymes ayant des dates de naissance/décès distinctes) avec fusion en un clic.
-  4. **Messages** : traitement des signalements d'erreurs, anomalies et demandes de rectification/suppression (Loi n° 18-07).
-  5. **Corbeille & Historique (30 jours)** :
-     - **Corbeille (rétention 30 jours)** : toute suppression ou fusion d'une tombe archive la fiche d'origine (et l'état avant fusion de la fiche principale). Un bouton **Restaurer** (ou **Annuler la fusion**) rétablit la fiche exacte en un clic.
-     - **Historique chronologique des actions** : trace complète (qui a validé, modifié, supprimé, fusionné, restauré ou traité une demande Loi 18-07) avec filtre dédié *Loi 18-07*.
-  6. **Administrateurs** *(réservé au propriétaire)* : ajout et révocation d'administrateurs par adresse e-mail Google.
-
----
-
-## 4. Architecture Technique et Tables Supabase (PostgreSQL)
-
-### 4.1 Architecture Générale
-- **Frontend** : React 19, TypeScript, Vite 8 (`vite-plugin-pwa` + Workbox), Tailwind CSS v4, Leaflet (`preferCanvas: true`).
-- **Backend** : Express (`server.ts`, port `3000`) servant l'API REST `/api/*`, le flux temps réel SSE `/api/tombes/stream` et le serveur de tuiles cartographiques auto-hébergées `/api/tiles/:z/:x/:y.svg`.
-- **Sécurité** : en-têtes HTTP durcis (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`), limitation de débit par IP sur recherche / contributions / signalements / admin, validation stricte de tous les paramètres côté serveur, zéro clé privée dans le code client.
-
-### 4.2 Tables Nécessaires dans Supabase
-
-#### 1. `public.tombes` *(table principale — déjà créée)*
-| Colonne | Type SQL | Contraintes | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | `UUID` | `PRIMARY KEY`, défaut `gen_random_uuid()` | Identifiant unique de la sépulture |
-| `nom` | `TEXT` | `NOT NULL`, indexé | Nom de famille (majuscules) ou `NON IDENTIFIÉE` |
-| `prenom` | `TEXT` | `NOT NULL`, indexé | Prénom ou `Tombe sans nom` |
-| `date_naissance` | `DATE` | Nullable | Date de naissance (`AAAA-MM-JJ`) — clé homonymes |
-| `date_deces` | `DATE` | Nullable, indexé | Date de décès (`AAAA-MM-JJ`) — clé homonymes |
-| `carre` | `TEXT` | `NOT NULL`, indexé | `Carré 01`–`Carré 103` ou `À côté du Carré XX` |
-| `region_carre` | `TEXT` | `NOT NULL` | Secteur / Allée |
-| `latitude` | `DOUBLE PRECISION` | `NOT NULL` | Latitude WGS84 (dans le périmètre du cimetière) |
-| `longitude` | `DOUBLE PRECISION` | `NOT NULL` | Longitude WGS84 (dans le périmètre du cimetière) |
-| `photo_url` | `TEXT` | Toujours `NULL` | Désactivé définitivement (zéro photo) |
-| `notes` | `TEXT` | Nullable | Repère visuel textuel (et lien technique `cibleTombeId` en attente) |
-| `statut` | `TEXT` | `valide` / `en_attente` / `non_identifiee` | Statut éditorial |
-| `date_ajout` | `TIMESTAMPTZ` | `NOT NULL`, défaut `NOW()` | Date de création |
-
-#### 2. `public.signalements` *(messages & requêtes Loi n° 18-07)*
-`id (UUID PK)`, `type (erreur | anomalie | suppression | autre)`, `tombe_id (UUID nullable)`, `tombe_label (TEXT)`, `nom_expediteur (TEXT)`, `contact (TEXT nullable)`, `lien_parente (TEXT nullable)`, `message (TEXT NOT NULL)`, `statut (nouveau | traite)`, `date_creation (TIMESTAMPTZ)`.
-
-#### 3. `public.admin_users` *(comptes administrateurs autorisés)*
-`id (UUID PK)`, `email (TEXT UNIQUE NOT NULL)`, `nom (TEXT)`, `role (owner | admin)`, `added_by (TEXT)`, `date_ajout (TIMESTAMPTZ)`.
-
-#### 4. `public.tombes_corbeille` *(corbeille 30 jours — restauration en un clic)*
-`id (UUID PK)`, `tombe_id (UUID NOT NULL)`, `tombe_snapshot (JSONB NOT NULL)`, `reason (admin_delete | merge_absorbed | loi_18_07_delete | rejected_submission)`, `deleted_by (TEXT NOT NULL)`, `deleted_at (TIMESTAMPTZ NOT NULL)`, `expires_at (TIMESTAMPTZ NOT NULL)`, `note (TEXT)`, `merged_into_id (UUID nullable)`, `primary_before_merge (JSONB nullable)`.
-
-#### 5. `public.admin_audit_logs` *(historique des actions administrateur)*
-`id (UUID PK)`, `action (TEXT NOT NULL)`, `actor_email (TEXT NOT NULL)`, `target_id (TEXT)`, `target_label (TEXT NOT NULL)`, `details (TEXT)`, `loi_18_07 (BOOLEAN DEFAULT FALSE)`, `created_at (TIMESTAMPTZ NOT NULL)`.
-
-> **Note :** Si certaines tables annexes (`admin_users`, `tombes_corbeille`, `admin_audit_logs`, `signalements`) ne sont pas encore créées dans Supabase, le serveur les sauvegarde automatiquement en local (`data/*.json`) sans jamais bloquer l'application.
-
----
-
-## 5. Routes API Principales
-
-| Méthode & Route | Accès | Rôle |
-| :--- | :--- | :--- |
-| `GET /api/tombes` | Public (limité `25 req/min`) | Recherche phonétique FR/AR par nom (`≥ 2` car.), retourne uniquement `valide`, **20 résultats max** |
-| `GET /api/tombes/unnamed?carre=...` | Public (limité `25 req/min`) | Retourne uniquement les tombes `non_identifiee` d'un carré précis (utilisé au zoom `≥ 18` en mode contribution) |
-| `GET /api/tombes/stream` | Public (SSE) | Synchronisation temps réel des validations, modifications, restaurations et suppressions |
-| `GET /api/tiles/:z/:x/:y.svg` | Public (cache 7 jours) | Tuiles cartographiques SVG auto-hébergées du cimetière (100 % conformes hors-ligne) |
-| `POST /api/tombes` | Public (limité `15 req/5 min`) | Soumission d'une tombe, identification ou modification (`statut = en_attente`, `photoUrl = null`, contrôle périmètre) |
-| `POST /api/reports` | Public (limité `8 req/10 min`) | Envoi d'un signalement ou d'une demande de rectification / suppression (Loi n° 18-07) |
-| `GET /api/cahier-des-charges` | Public | Téléchargement du présent cahier des charges (`CAHIER_DES_CHARGES.md`) |
-| `GET/PATCH/DELETE /api/admin/tombes*` | Admin Google (JWT) | Modération complète, validation immédiate, fusion de doublons et archivage Corbeille 30 jours |
-| `GET/POST /api/admin/sync-status` & `sync-now` | Admin Google (JWT) | Suivi de l'état Supabase / sauvegarde de secours locale et synchronisation manuelle |
-| `GET/POST /api/admin/bot-status` & `bot-run` | Admin Google (JWT) | État et lancement à la demande du Bot automatique 24h (anti-pause Supabase) |
-| `POST /api/cron/keepalive` | Jeton `KEEPALIVE_CRON_SECRET` | Déclencheur externe sécurisé (optionnel) pour exécuter le Bot 24h sur hébergement *scale-to-zero* |
-| `GET/POST/DELETE /api/admin/trash*` & `audit` | Admin Google (JWT) | Restauration depuis la Corbeille (30 j), annulation de fusion, purge définitive et journal d'actions |
-| `GET/POST/DELETE /api/admin/users*` | Admin Google (JWT) | Liste et gestion des comptes administrateurs (ajout/révocation réservés au propriétaire) |
-
----
-
-## 6. Parcours Utilisateur Étape par Étape
-
-1. **Retrouver un proche** : l'utilisateur ouvre l'application (en français ou en arabe), saisit le nom de famille (≥ 2 lettres), distingue si besoin les homonymes via les dates de naissance/décès, clique sur la fiche -> voit aussitôt la localisation, les repères d'accès (*Entrée + Grande allée + Point d'eau*), peut lancer **M'y conduire**, **Sauvegarder dans Mes proches** (jusqu'à 10 fiches hors-ligne) ou **Télécharger la carte & QR hors-ligne**.
-2. **Enrichir le registre sur place** : le visiteur clique sur **Ajouter sur la carte**, choisit un carré (ou sa position GPS), zoome (`≥ 18`) pour voir les éventuelles tombes sans nom existantes (marqueurs gris) et les croissants disponibles, clique sur l'emplacement (même hors carré dans le périmètre) et enregistre -> confirmation immédiate en temps réel, puis publication immédiate dès qu'un administrateur valide.
-3. **Administrer et sécuriser** : l'administrateur se connecte via Google, valide les fiches en attente (publication temps réel immédiate), traite les demandes Loi 18-07, vérifie l'état de synchronisation Supabase/sauvegarde de secours et dispose à tout moment de la **Corbeille 30 jours** et de l'**Historique d'actions** pour éviter toute perte accidentelle.
+*Fin du Cahier des Charges v3.2 — Mémoire d'Aïn El Beïda*

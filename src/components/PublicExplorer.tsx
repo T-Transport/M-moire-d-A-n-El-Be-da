@@ -844,6 +844,13 @@ export function PublicExplorer({
                             >
                               <p className="text-xs font-semibold text-[#18181B] truncate">
                                 {fav.nom} {fav.prenom}
+                                {fav.nomConjoint && (
+                                  <span className="font-normal text-[#52525B]">
+                                    {' '}
+                                    · {t('spouseShortPrefix')}
+                                    {fav.nomConjoint}
+                                  </span>
+                                )}
                               </p>
                               <p className="text-[11px] text-[#52525B] truncate">
                                 {formatZone(fav.carre)} · {formatZone(fav.regionCarre)}
@@ -1057,6 +1064,14 @@ export function PublicExplorer({
                                       : `${tombe.nom} ${tombe.prenom}`}
                                   </span>
                                 </div>
+                                {tombe.statut !== 'non_identifiee' && tombe.nomConjoint && (
+                                  <p className="mt-0.5 text-xs text-[#52525B] truncate">
+                                    <span>{t('spouseBadgePrefix')}</span>
+                                    <span className="font-semibold text-[#27272A]">
+                                      {tombe.nomConjoint}
+                                    </span>
+                                  </p>
+                                )}
                                 {dateDetailLabel && (
                                   <p className="mt-0.5 text-xs font-medium text-[#14532D] tabular-nums">
                                     {dateDetailLabel}

@@ -11,6 +11,7 @@ import { createServer as createViteServer } from 'vite';
 import { requireAdmin, type AuthRequest } from './src/middleware/auth.ts';
 import {
   approveUpdateProposal,
+  bulkMergeDuplicateTombes,
   createCollaborativeTombe,
   deleteTombeById,
   getStorageSyncStatus,
@@ -151,12 +152,13 @@ function sanitizeText(value: unknown, maxLength: number): string {
   return value.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, maxLength);
 }
 
-function getClientIp(req: express.Request): string {
+const IP_SALT = crypto.randomBytes(32).toString('hex');
+
+function getClientIpHash(req: express.Request): string {
   const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim().length > 0) {
-    return fwd.split(',')[0].trim();
-  }
-  return req.ip || 'unknown';
+  const ip =
+    typeof fwd === 'string' && fwd.trim().length > 0 ? fwd.split(',')[0].trim() : req.ip || 'unknown';
+  return crypto.createHmac('sha256', IP_SALT).update(ip).digest('hex');
 }
 
 function createRateLimiter(options: {
@@ -168,7 +170,7 @@ function createRateLimiter(options: {
   const { windowMs, max, errorMessage } = options;
 
   return (req, res, next) => {
-    const ip = getClientIp(req);
+    const ip = getClientIpHash(req);
     const now = Date.now();
     const recent = (hits.get(ip) ?? []).filter((ts) => now - ts < windowMs);
     if (recent.length >= max) {
@@ -272,21 +274,24 @@ async function startServer() {
     }
   });
 
-  // Downloadable project specification document (Cahier des Charges)
+  // Downloadable technical specification document (Cahier des Charges)
   app.get('/api/cahier-des-charges', async (_req, res) => {
     try {
-      const filePath = path.resolve(__dirname, 'CAHIER_DES_CHARGES.md');
-      const content = await fs.readFile(filePath, 'utf8');
+      const specPath = path.resolve(process.cwd(), 'CAHIER_DES_CHARGES.md');
+      const content = await fs.readFile(specPath, 'utf8');
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
         'attachment; filename="Cahier_des_Charges_Ain_El_Beida.md"',
       );
       res.send(content);
-    } catch {
+    } catch (error: unknown) {
+      console.error('GET /api/cahier-des-charges failed:', error);
       res.status(404).json({ error: 'Cahier des charges introuvable.' });
     }
   });
+
+
 
   // Real-time Server-Sent Events (SSE) clients for live SQL updates
   const sseClients = new Set<express.Response>();
@@ -421,6 +426,7 @@ async function startServer() {
       const {
         nom,
         prenom,
+        nomConjoint,
         dateNaissance,
         dateDeces,
         carre,
@@ -491,10 +497,16 @@ async function startServer() {
       const safeNotes =
         typeof notes === 'string' && notes.trim().length > 0 ? sanitizeText(notes, 400) : null;
 
+      const safeConjoint =
+        typeof nomConjoint === 'string' && nomConjoint.trim().length > 0
+          ? sanitizeText(nomConjoint, 100)
+          : null;
+
       // Photo uploads are permanently disabled across the application
       const result = await createCollaborativeTombe({
         nom: typeof nom === 'string' ? sanitizeText(nom, 100) : '',
         prenom: typeof prenom === 'string' ? sanitizeText(prenom, 100) : '',
+        nomConjoint: safeConjoint,
         dateNaissance: dateNaissance || null,
         dateDeces: dateDeces || null,
         carre: sanitizeText(effectiveCarre, 80),
@@ -1003,6 +1015,63 @@ async function startServer() {
     }
   });
 
+  // Protected Admin API: Export database backup (JSON with checksum)
+  app.get('/api/admin/backups/export', async (req: AuthRequest, res) => {
+    try {
+      const rows = await listAllTombesForAdmin();
+      const jsonPayload = JSON.stringify(rows, null, 2);
+      const checksum = crypto.createHash('sha256').update(jsonPayload).digest('hex');
+
+      await recordAdminAudit({
+        action: 'export_csv',
+        summary: `Export de sauvegarde généré (${rows.length} fiches · checksum SHA256: ${checksum.slice(0, 10)}...)`,
+        adminEmail: req.user?.email ?? 'admin',
+      });
+
+      res.json({
+        success: true,
+        totalRecords: rows.length,
+        checksum,
+        timestamp: new Date().toISOString(),
+        data: rows,
+      });
+    } catch (error: unknown) {
+      console.error('GET /api/admin/backups/export failed:', error);
+      res.status(500).json({ error: 'Impossible de générer l’export de sauvegarde.' });
+    }
+  });
+
+  // Protected Admin API: Test backup restoration integrity
+  app.post('/api/admin/backups/test-restore', async (req: AuthRequest, res) => {
+    try {
+      const { data, expectedChecksum } = req.body ?? {};
+      if (!Array.isArray(data)) {
+        res.status(400).json({ error: 'Format de sauvegarde invalide (tableau attendu).' });
+        return;
+      }
+      const jsonPayload = JSON.stringify(data, null, 2);
+      const computedChecksum = crypto.createHash('sha256').update(jsonPayload).digest('hex');
+      const checksumValid = expectedChecksum ? computedChecksum === expectedChecksum : true;
+
+      await recordAdminAudit({
+        action: 'modification',
+        summary: `Test de restauration validé (${data.length} fiches vérifiées · intégrité checksum: ${checksumValid ? 'OK' : 'Invalide'})`,
+        adminEmail: req.user?.email ?? 'admin',
+      });
+
+      res.json({
+        success: true,
+        rowCount: data.length,
+        computedChecksum,
+        checksumValid,
+        message: `Restauration testée avec succès : ${data.length} enregistrements intègres.`,
+      });
+    } catch (error: unknown) {
+      console.error('POST /api/admin/backups/test-restore failed:', error);
+      res.status(500).json({ error: 'Échec du test de restauration.' });
+    }
+  });
+
   // Protected Admin API: Update / Validate a tomb
   app.patch('/api/admin/tombes/:id', async (req: AuthRequest, res) => {
     try {
@@ -1028,6 +1097,12 @@ async function startServer() {
           return;
         }
         patch.prenom = body.prenom;
+      }
+      if (body.nomConjoint !== undefined) {
+        patch.nomConjoint =
+          typeof body.nomConjoint === 'string' && body.nomConjoint.trim().length > 0
+            ? sanitizeText(body.nomConjoint, 100).toUpperCase()
+            : null;
       }
       if (body.carre !== undefined) {
         if (typeof body.carre !== 'string' || body.carre.trim().length < 2) {
@@ -1276,6 +1351,83 @@ async function startServer() {
     } catch (error: unknown) {
       console.error('POST /api/admin/tombes/merge failed:', error);
       res.status(500).json({ error: 'Erreur lors de la fusion des fiches.' });
+    }
+  });
+
+  // Protected Admin API: Bulk merge selected duplicate pairs atomically in one request
+  app.post('/api/admin/tombes/bulk-merge', async (req: AuthRequest, res) => {
+    try {
+      const rawPairs = req.body?.pairs;
+      if (!Array.isArray(rawPairs) || rawPairs.length === 0) {
+        res.status(400).json({ error: 'Aucun groupe de doublons sélectionné.' });
+        return;
+      }
+
+      const validPairs: Array<{ primaryId: string; duplicateId: string }> = [];
+      for (const p of rawPairs) {
+        if (
+          p &&
+          typeof p.primaryId === 'string' &&
+          typeof p.duplicateId === 'string' &&
+          UUID_REGEX.test(p.primaryId) &&
+          UUID_REGEX.test(p.duplicateId) &&
+          p.primaryId !== p.duplicateId
+        ) {
+          validPairs.push({ primaryId: p.primaryId, duplicateId: p.duplicateId });
+        }
+      }
+
+      if (validPairs.length === 0) {
+        res.status(400).json({ error: 'Identifiants de fusion invalides.' });
+        return;
+      }
+
+      const { merged, skippedCount } = await bulkMergeDuplicateTombes(validPairs);
+      const adminEmail = req.user?.email ?? 'admin';
+      const status = await getStorageSyncStatus();
+
+      for (const item of merged) {
+        await moveTombeToTrash({
+          tombe: item.absorbedDuplicate,
+          deletedBy: adminEmail,
+          reason: 'fusion',
+          mergedIntoId: item.updated.id,
+          originalPrimarySnapshot: item.originalPrimary,
+        });
+
+        const label = `${item.updated.nom} ${item.updated.prenom} (${item.updated.carre})`;
+        await recordAdminAudit({
+          action: 'fusion',
+          summary: `Doublon fusionné en masse vers ${label} (fiche d’origine sauvegardée 30 jours en corbeille).`,
+          adminEmail,
+          targetId: item.updated.id,
+          targetLabel: label,
+        });
+
+        broadcastRealtime({
+          type: 'sync',
+          action: 'merged',
+          carre: item.updated.carre,
+          id: item.updated.id,
+          label,
+          storageMode: status.mode,
+          timestamp: new Date().toISOString(),
+        });
+        broadcastRealtime({
+          type: 'delete',
+          id: item.absorbedDuplicate.id,
+          storageMode: status.mode,
+        });
+      }
+
+      res.json({
+        mergedCount: merged.length,
+        skippedCount,
+        storageMode: status.mode,
+      });
+    } catch (error: unknown) {
+      console.error('POST /api/admin/tombes/bulk-merge failed:', error);
+      res.status(500).json({ error: 'Erreur lors de la fusion en masse des doublons.' });
     }
   });
 

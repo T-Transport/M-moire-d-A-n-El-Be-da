@@ -1,0 +1,25 @@
+name: Keep-Alive & Database Backup
+
+on:
+  schedule:
+    - cron: '0 */12 * * *' # Every 12 hours
+  workflow_dispatch:
+
+jobs:
+  keepalive-and-backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Supabase Keep-Alive & Backup Export
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          KEEPALIVE_CRON_SECRET: ${{ secrets.KEEPALIVE_CRON_SECRET }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$KEEPALIVE_CRON_SECRET" ]; then
+            echo "Error: APP_URL or KEEPALIVE_CRON_SECRET secrets are missing."
+            exit 1
+          fi
+          echo "Triggering keepalive cron..."
+          curl -X POST "$APP_URL/api/cron/keepalive" \
+            -H "Authorization: Bearer $KEEPALIVE_CRON_SECRET" \
+            -H "Content-Type: application/json"
+          echo "Done."

@@ -19,6 +19,7 @@ export type QrExportMode = 'offline_text' | 'share_map_link';
 interface CompactSharedRecord {
   n: string; // nom
   p: string; // prenom
+  nc?: string; // nomConjoint
   dn?: string; // dateNaissance
   dd?: string; // dateDeces
   c: string; // carre
@@ -114,12 +115,18 @@ export function buildOfflineQrText(payload: OfflineExportPayload): string {
 
   const maxItems = 7;
   tombes.slice(0, maxItems).forEach((t, idx) => {
+    const spouseSuffix =
+      t.statut !== 'non_identifiee' && t.nomConjoint
+        ? isAr
+          ? ` (قرين(ة) ${t.nomConjoint})`
+          : ` (ép. ${t.nomConjoint})`
+        : '';
     const title =
       t.statut === 'non_identifiee'
         ? isAr
           ? 'قبر غير معرّف'
           : 'Tombe non identifiée'
-        : `${t.nom} ${t.prenom}`.trim();
+        : `${t.nom} ${t.prenom}${spouseSuffix}`.trim();
     const carreLabel = translateLocationLabel(t.carre, lang);
     const lat = t.latitude.toFixed(5);
     const lng = t.longitude.toFixed(5);
@@ -177,6 +184,7 @@ export function buildShareableOfflineCardUrl(payload: OfflineExportPayload): str
         la: Number(t.latitude.toFixed(6)),
         lo: Number(t.longitude.toFixed(6)),
       };
+      if (t.nomConjoint) rec.nc = t.nomConjoint.slice(0, 40);
       if (t.dateNaissance) rec.dn = t.dateNaissance.slice(0, 10);
       if (t.dateDeces) rec.dd = t.dateDeces.slice(0, 10);
       if (t.notes) rec.nt = t.notes.slice(0, 80);
@@ -217,6 +225,7 @@ export function decodeOfflineShareHash(hash: string): DecodedOfflineCard | null 
         id: `offline-shared-${i}-${Math.round(lat * 1e5)}`,
         nom: nom || 'NON IDENTIFIÉE',
         prenom: prenom || '',
+        nomConjoint: typeof item.nc === 'string' ? item.nc.trim().slice(0, 80) || null : null,
         dateNaissance: typeof item.dn === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.dn) ? item.dn : null,
         dateDeces: typeof item.dd === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.dd) ? item.dd : null,
         carre,
@@ -794,12 +803,18 @@ export async function renderCemeteryMapPoster(
 
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
+      const spouseLabel =
+        t.statut !== 'non_identifiee' && t.nomConjoint
+          ? isAr
+            ? ` (قرين(ة) ${t.nomConjoint})`
+            : ` (ép. ${t.nomConjoint})`
+          : '';
       const title =
         t.statut === 'non_identifiee'
           ? isAr
             ? 'قبر غير معرّف'
             : 'Tombe non identifiée'
-          : `${t.nom} ${t.prenom}`.trim();
+          : `${t.nom} ${t.prenom}${spouseLabel}`.trim();
 
       ctx.fillStyle = '#18181B';
       ctx.font = '700 15px "Plus Jakarta Sans", system-ui, sans-serif';
@@ -1005,12 +1020,18 @@ export function buildStandaloneOfflineHtml(
         )}</p>`
       : tombes
           .map((t, idx) => {
+            const spouseLabel =
+              t.statut !== 'non_identifiee' && t.nomConjoint
+                ? isAr
+                  ? ` (قرين(ة) ${t.nomConjoint})`
+                  : ` (ép. ${t.nomConjoint})`
+                : '';
             const title =
               t.statut === 'non_identifiee'
                 ? isAr
                   ? 'قبر غير معرّف'
                   : 'Tombe non identifiée'
-                : `${t.nom} ${t.prenom}`.trim();
+                : `${t.nom} ${t.prenom}${spouseLabel}`.trim();
             const carreText = translateLocationLabel(t.carre, lang);
             const regionText = translateLocationLabel(t.regionCarre, lang);
             const lifespan = t.statut === 'non_identifiee' ? '' : formatLifespan(t.dateNaissance, t.dateDeces);

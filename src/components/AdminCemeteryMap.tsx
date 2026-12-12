@@ -27,6 +27,7 @@ import { CEMETERY_LANDMARKS } from '../data/cemeteryLandmarks.ts';
 import { buildGoogleMapsWalkingUrl, formatFrenchDate, formatLifespan } from '../lib/geo.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { authFetch } from '../lib/firebase.ts';
+import { isValidLatLng, safeFitBounds, safeFlyTo } from '../lib/leafletSafe.ts';
 
 interface AdminCemeteryMapProps {
   tombes: Tombe[];
@@ -175,10 +176,12 @@ export function AdminCemeteryMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || tombes.length === 0) return;
-    const pts = tombes.map((t) => [t.latitude, t.longitude] as [number, number]);
+    const pts = tombes
+      .filter((t) => isValidLatLng(t.latitude, t.longitude))
+      .map((t) => [t.latitude, t.longitude] as [number, number]);
     if (pts.length > 0) {
       const bounds = L.latLngBounds(pts);
-      map.fitBounds(bounds, { padding: [60, 60], maxZoom: 18 });
+      safeFitBounds(map, bounds, { padding: [60, 60], maxZoom: 18 });
     }
   }, [tombes.length]);
 
@@ -210,11 +213,12 @@ export function AdminCemeteryMap({
     const q = mapSearch.trim().toLowerCase();
     const filtered = tombes.filter((t) => {
       if (filterStatut !== 'all' && t.statut !== filterStatut) return false;
-      if (q && !`${t.nom} ${t.prenom} ${t.carre} ${t.regionCarre}`.toLowerCase().includes(q)) return false;
+      if (q && !`${t.nom} ${t.prenom} ${t.nomConjoint ?? ''} ${t.carre} ${t.regionCarre}`.toLowerCase().includes(q)) return false;
       return true;
     });
 
     filtered.forEach((tombe) => {
+      if (!isValidLatLng(tombe.latitude, tombe.longitude)) return;
       const isSelected = selectedTombe?.id === tombe.id;
       const marker = L.marker([tombe.latitude, tombe.longitude], {
         icon: createAdminTombIcon(tombe.statut, isSelected),
@@ -224,7 +228,7 @@ export function AdminCemeteryMap({
       const label =
         tombe.statut === 'non_identifiee'
           ? '[SANS NOM]'
-          : `${tombe.statut === 'en_attente' ? '[EN ATTENTE] ' : ''}${tombe.nom} ${tombe.prenom}`;
+          : `${tombe.statut === 'en_attente' ? '[EN ATTENTE] ' : ''}${tombe.nom} ${tombe.prenom}${tombe.nomConjoint ? ` (ép. ${tombe.nomConjoint})` : ''}`;
 
       marker.bindTooltip(`${label} · ${formatZone(tombe.carre)}`, {
         direction: 'top',
@@ -442,7 +446,7 @@ export function AdminCemeteryMap({
         </div>
         <button
           type="button"
-          onClick={() => mapRef.current?.flyTo(CEMETERY_CENTER, CEMETERY_DEFAULT_ZOOM, { duration: 0.5 })}
+          onClick={() => safeFlyTo(mapRef.current, CEMETERY_CENTER, CEMETERY_DEFAULT_ZOOM, { duration: 0.5 })}
           className="w-10 h-10 bg-white text-[#18181B] hover:text-[#14532D] border border-[#D4D0C5] rounded-xl shadow-md flex items-center justify-center cursor-pointer"
           title="Recentrer"
         >

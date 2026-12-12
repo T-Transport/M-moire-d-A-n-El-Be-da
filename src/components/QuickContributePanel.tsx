@@ -71,6 +71,7 @@ export function QuickContributePanel({
   const [nonIdentifiee, setNonIdentifiee] = useState(false);
   const [nom, setNom] = useState('');
   const [prenom, setPrenom] = useState('');
+  const [nomConjoint, setNomConjoint] = useState('');
   const [dateNaissance, setDateNaissance] = useState('');
   const [dateDeces, setDateDeces] = useState('');
   const [secteur, setSecteur] = useState<string>(REGION_BASE_OPTIONS[0]);
@@ -129,6 +130,7 @@ export function QuickContributePanel({
     const payload = {
       nom: nom.trim(),
       prenom: prenom.trim(),
+      nomConjoint: nomConjoint.trim() || null,
       dateNaissance: effectiveUnnamed ? null : dateNaissance || null,
       dateDeces: effectiveUnnamed ? null : dateDeces || null,
       carre: activeCarre,
@@ -147,6 +149,7 @@ export function QuickContributePanel({
         id: queued.id,
         nom: effectiveUnnamed ? 'Tombe sans nom' : payload.nom.toUpperCase(),
         prenom: effectiveUnnamed ? 'Non identifiée' : payload.prenom,
+        nomConjoint: payload.nomConjoint,
         dateNaissance: payload.dateNaissance,
         dateDeces: payload.dateDeces,
         carre: payload.carre,
@@ -539,6 +542,19 @@ export function QuickContributePanel({
                       className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
                     />
                   </div>
+                </div>
+
+                <div className="mt-3">
+                  <label className="block text-xs font-semibold text-[#27272A] mb-1">
+                    Nom de famille du conjoint / Nom d&apos;épouse (Optionnel)
+                  </label>
+                  <input
+                    type="text"
+                    value={nomConjoint}
+                    onChange={(e) => setNomConjoint(e.target.value)}
+                    placeholder="Ex. DAHMANE (ex. défunte BENCHERIF épouse DAHMANE)"
+                    className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
+                  />
                 </div>
 
                 {/* Dates */}

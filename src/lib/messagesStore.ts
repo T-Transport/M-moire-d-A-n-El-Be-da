@@ -133,6 +133,21 @@ export async function createAdminMessage(input: CreateAdminMessageInput): Promis
   return created;
 }
 
+const TWELVE_MONTHS_MS = 365 * 24 * 60 * 60 * 1000;
+
+function filterActiveMessages(items: AdminMessage[]): AdminMessage[] {
+  const now = Date.now();
+  return items.filter((msg) => {
+    if (msg.statut === 'traite') {
+      const created = Date.parse(msg.dateCreation);
+      if (Number.isFinite(created) && now - created > TWELVE_MONTHS_MS) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 export async function listAdminMessages(): Promise<AdminMessage[]> {
   const cfg = getSupabaseConfig();
   if (cfg) {
@@ -146,7 +161,7 @@ export async function listAdminMessages(): Promise<AdminMessage[]> {
       );
       if (res.ok) {
         const rows = (await res.json()) as SupabaseMessageRow[];
-        return rows.map(mapRow);
+        return filterActiveMessages(rows.map(mapRow));
       }
     } catch {
       // Fall back to local JSON store
@@ -154,7 +169,11 @@ export async function listAdminMessages(): Promise<AdminMessage[]> {
   }
 
   const all = await readLocalMessages();
-  return all.sort((a, b) => b.dateCreation.localeCompare(a.dateCreation));
+  const active = filterActiveMessages(all);
+  if (active.length !== all.length) {
+    await writeLocalMessages(active).catch(() => {});
+  }
+  return active.sort((a, b) => b.dateCreation.localeCompare(a.dateCreation));
 }
 
 export async function updateAdminMessageStatus(

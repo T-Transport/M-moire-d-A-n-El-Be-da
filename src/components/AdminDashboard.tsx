@@ -135,23 +135,30 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
     setBusyId('bulk-merge');
     setError(null);
     try {
-      let count = 0;
-      for (const key of selectedDuplicateKeys) {
-        const group = duplicates.find((g) => `${g.primary.id}-${g.duplicate.id}` === key);
-        if (!group) continue;
-        const res = await authFetch('/api/admin/tombes/merge', {
-          method: 'POST',
-          body: JSON.stringify({
-            primaryId: group.primary.id,
-            duplicateId: group.duplicate.id,
-          }),
-        });
-        if (res.ok) count++;
+      const pairs = Array.from(selectedDuplicateKeys)
+        .map((key) => duplicates.find((g) => `${g.primary.id}-${g.duplicate.id}` === key))
+        .filter((g): g is DuplicateGroup => Boolean(g))
+        .map((g) => ({ primaryId: g.primary.id, duplicateId: g.duplicate.id }));
+
+      if (pairs.length === 0) {
+        setSelectedDuplicateKeys(new Set());
+        return;
       }
+
+      const res = await authFetch('/api/admin/tombes/bulk-merge', {
+        method: 'POST',
+        body: JSON.stringify({ pairs }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Erreur lors de la fusion en masse.');
+      }
+
+      const mergedCount = typeof data.mergedCount === 'number' ? data.mergedCount : pairs.length;
       setSelectedDuplicateKeys(new Set());
       await loadAdminData();
       onDataMutated();
-      showTempFeedback(`${count} groupes de doublons fusionnés en masse avec succès.`);
+      showTempFeedback(`${mergedCount} groupe(s) de doublons fusionnés définitivement et synchronisés.`);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Erreur lors de la fusion en masse.');
     } finally {
@@ -163,6 +170,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
   const [editingTombe, setEditingTombe] = useState<Tombe | null>(null);
   const [editNom, setEditNom] = useState('');
   const [editPrenom, setEditPrenom] = useState('');
+  const [editConjoint, setEditConjoint] = useState('');
   const [editNaissance, setEditNaissance] = useState('');
   const [editDeces, setEditDeces] = useState('');
   const [editCarre, setEditCarre] = useState('');
@@ -343,6 +351,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
       'ID',
       'Nom',
       'Prénom',
+      'Nom du conjoint / épouse',
       'Date de naissance',
       'Date de décès',
       'Carré',
@@ -358,6 +367,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         t.id,
         t.nom,
         t.prenom,
+        t.nomConjoint ?? '',
         t.dateNaissance ?? '',
         t.dateDeces ?? '',
         t.carre,
@@ -697,6 +707,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
     setEditingTombe(tombe);
     setEditNom(tombe.nom);
     setEditPrenom(tombe.prenom);
+    setEditConjoint(tombe.nomConjoint ?? '');
     setEditNaissance(tombe.dateNaissance ?? '');
     setEditDeces(tombe.dateDeces ?? '');
     setEditCarre(tombe.carre);
@@ -718,6 +729,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         body: JSON.stringify({
           nom: editNom,
           prenom: editPrenom,
+          nomConjoint: editConjoint.trim() || null,
           dateNaissance: editNaissance || null,
           dateDeces: editDeces || null,
           carre: editCarre,
@@ -759,7 +771,9 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
     const q = search.trim().toLowerCase();
     if (!q) return base;
     return base.filter((t) =>
-      `${t.nom} ${t.prenom} ${t.carre} ${t.regionCarre}`.toLowerCase().includes(q),
+      `${t.nom} ${t.prenom} ${t.nomConjoint ?? ''} ${t.carre} ${t.regionCarre}`
+        .toLowerCase()
+        .includes(q),
     );
   }, [tombes, activeTab, search]);
 
@@ -1677,6 +1691,11 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                       <p className="font-semibold text-[#18181B]">
                         {group.primary.nom} {group.primary.prenom}
                       </p>
+                      {group.primary.nomConjoint && (
+                        <p className="text-xs text-[#52525B] mt-0.5">
+                          Ép. / conjoint : <span className="font-semibold text-[#18181B]">{group.primary.nomConjoint}</span>
+                        </p>
+                      )}
                       <p className="text-xs text-[#52525B] mt-1">
                         {group.primary.carre} · {group.primary.regionCarre}
                       </p>
@@ -1692,6 +1711,11 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                       <p className="font-semibold text-[#18181B]">
                         {group.duplicate.nom} {group.duplicate.prenom}
                       </p>
+                      {group.duplicate.nomConjoint && (
+                        <p className="text-xs text-[#52525B] mt-0.5">
+                          Ép. / conjoint : <span className="font-semibold text-[#18181B]">{group.duplicate.nomConjoint}</span>
+                        </p>
+                      )}
                       <p className="text-xs text-[#52525B] mt-1">
                         {group.duplicate.carre} · {group.duplicate.regionCarre}
                       </p>
@@ -1766,6 +1790,11 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                           <p className="text-sm font-semibold text-[#18181B]">
                             {targetTombe.nom} {targetTombe.prenom}
                           </p>
+                          {targetTombe.nomConjoint && (
+                            <p className="text-[#52525B]">
+                              Ép. / conjoint : <span className="font-semibold text-[#18181B]">{targetTombe.nomConjoint}</span>
+                            </p>
+                          )}
                           <p className="text-[#52525B]">
                             {targetTombe.carre} · {targetTombe.regionCarre}
                           </p>
@@ -1787,6 +1816,11 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                       <p className="text-sm font-semibold text-[#18181B]">
                         {tombe.nom} {tombe.prenom}
                       </p>
+                      {tombe.nomConjoint && (
+                        <p className="text-[#52525B]">
+                          Ép. / conjoint : <span className="font-semibold text-[#18181B]">{tombe.nomConjoint}</span>
+                        </p>
+                      )}
                       <p className="text-[#52525B]">
                         {tombe.carre} · {tombe.regionCarre}
                       </p>
@@ -1813,6 +1847,11 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                         ? 'Tombe non identifiée'
                         : `${tombe.nom} ${tombe.prenom}`}
                     </h2>
+                    {tombe.statut !== 'non_identifiee' && tombe.nomConjoint && (
+                      <span className="text-xs font-medium text-[#52525B]">
+                        (ép. {tombe.nomConjoint})
+                      </span>
+                    )}
                     <span className="text-[#D4D0C5]" aria-hidden="true">·</span>
                     {tombe.statut === 'valide' ? (
                       <span className="inline-flex items-center gap-1 text-xs font-medium text-[#14532D]">
@@ -1960,6 +1999,19 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                     className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#27272A] mb-1">
+                  Nom de famille du conjoint / Nom d&apos;épouse (Optionnel)
+                </label>
+                <input
+                  type="text"
+                  value={editConjoint}
+                  onChange={(e) => setEditConjoint(e.target.value)}
+                  placeholder="Ex. DAHMANE"
+                  className="w-full min-h-[42px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

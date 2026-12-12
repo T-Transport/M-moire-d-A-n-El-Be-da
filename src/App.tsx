@@ -181,9 +181,14 @@ export default function App() {
         if (item.statut === 'en_attente' && item.cibleTombeId) return false;
         const fullName = `${item.nom} ${item.prenom}`;
         const reverseFullName = `${item.prenom} ${item.nom}`;
+        const spouseCombined = item.nomConjoint ? `${item.nom} ${item.nomConjoint}` : '';
+        const spouseWithFirst = item.nomConjoint ? `${item.prenom} ${item.nomConjoint}` : '';
         const matchesQuery =
           phoneticMatches(nom, item.nom) ||
           phoneticMatches(nom, item.prenom) ||
+          (item.nomConjoint && phoneticMatches(nom, item.nomConjoint)) ||
+          (spouseCombined && phoneticMatches(nom, spouseCombined)) ||
+          (spouseWithFirst && phoneticMatches(nom, spouseWithFirst)) ||
           phoneticMatches(nom, fullName) ||
           phoneticMatches(nom, reverseFullName);
 
@@ -194,6 +199,7 @@ export default function App() {
           const matchesFirst =
             phoneticMatches(prenomQuery, item.prenom) ||
             phoneticMatches(prenomQuery, item.nom) ||
+            (item.nomConjoint && phoneticMatches(prenomQuery, item.nomConjoint)) ||
             phoneticMatches(prenomQuery, fullName);
           if (!matchesFirst) return false;
         }

@@ -14,6 +14,7 @@ interface SupabaseTombeRow {
   id: string;
   nom: string;
   prenom: string;
+  nom_conjoint?: string | null;
   date_naissance: string | null;
   date_deces: string | null;
   carre: string;
@@ -47,6 +48,7 @@ export interface ListTombesFilter {
 export interface CreateTombeInput {
   nom: string;
   prenom: string;
+  nomConjoint?: string | null;
   dateNaissance: string | null;
   dateDeces: string | null;
   carre: string;
@@ -69,6 +71,7 @@ export interface CreateTombeResult {
 export interface UpdateTombeInput {
   nom?: string;
   prenom?: string;
+  nomConjoint?: string | null;
   dateNaissance?: string | null;
   dateDeces?: string | null;
   carre?: string;
@@ -271,16 +274,20 @@ function mapSupabaseRow(row: SupabaseTombeRow): Tombe {
         ? 'non_identifiee'
         : 'valide';
 
+  const parsedLat = Number(row.latitude);
+  const parsedLng = Number(row.longitude);
+
   return {
     id: row.id,
     nom: row.nom,
     prenom: row.prenom,
+    nomConjoint: row.nom_conjoint ?? null,
     dateNaissance: row.date_naissance ?? null,
     dateDeces: row.date_deces ?? null,
     carre: row.carre,
     regionCarre: row.region_carre,
-    latitude: Number(row.latitude),
-    longitude: Number(row.longitude),
+    latitude: Number.isFinite(parsedLat) ? parsedLat : 35.6612,
+    longitude: Number.isFinite(parsedLng) ? parsedLng : -0.6635,
     photoUrl: null,
     notes,
     statut,
@@ -296,6 +303,7 @@ function toSupabasePayload(tombe: Tombe): Record<string, unknown> {
     id: tombe.id,
     nom: tombe.nom,
     prenom: tombe.prenom,
+    nom_conjoint: tombe.nomConjoint || null,
     date_naissance: tombe.dateNaissance || null,
     date_deces: tombe.dateDeces || null,
     carre: tombe.carre,
@@ -404,8 +412,9 @@ async function readLocalTombes(): Promise<Tombe[]> {
   } catch {
     // Initialize local store on first read
   }
-  await writeLocalTombes(SEED_TOMBES);
-  return [...SEED_TOMBES];
+  const initial = getSupabaseConfig() ? [] : [...SEED_TOMBES];
+  await writeLocalTombes(initial);
+  return initial;
 }
 
 async function writeLocalTombes(items: Tombe[]): Promise<void> {
@@ -488,6 +497,8 @@ export async function syncLocalBackupToSupabase(): Promise<{
   let syncedDeletes = 0;
 
   try {
+    const deletedSet = new Set(state.pendingDeleteIds);
+
     // 1. Push pending deletes first
     for (const delId of [...state.pendingDeleteIds]) {
       await supabaseFetch(`tombes?id=eq.${encodeURIComponent(delId)}`, {
@@ -499,18 +510,14 @@ export async function syncLocalBackupToSupabase(): Promise<{
       state.pendingDeleteIds = state.pendingDeleteIds.filter((x) => x !== delId);
     }
 
-    // 2. Push pending local upserts (or any local records missing from Supabase)
-    const remoteRows = await supabaseFetch<SupabaseTombeRow[]>(
-      'tombes?select=*&order=date_ajout.desc',
-      { admin: true },
-    );
-    const remoteMap = new Map(remoteRows.map((r) => [r.id, r]));
-
+    // 2. Push ONLY explicitly queued offline/pending local upserts (NEVER resurrect deleted records!)
+    const pendingSet = new Set(state.pendingUpsertIds.filter((id) => !deletedSet.has(id)));
     const toPush: Tombe[] = [];
-    const pendingSet = new Set(state.pendingUpsertIds);
-    for (const item of local) {
-      if (pendingSet.has(item.id) || !remoteMap.has(item.id)) {
-        toPush.push(item);
+    if (pendingSet.size > 0) {
+      for (const item of local) {
+        if (pendingSet.has(item.id)) {
+          toPush.push(item);
+        }
       }
     }
 
@@ -524,9 +531,9 @@ export async function syncLocalBackupToSupabase(): Promise<{
       syncedUpserts = toPush.length;
     }
 
-    // 3. Refresh full dataset from Supabase and mirror cleanly to local backup
+    // 3. Refresh full dataset from Supabase (truth source) and mirror cleanly to local backup
     const freshRemote = await supabaseFetch<SupabaseTombeRow[]>(
-      'tombes?select=*&order=date_ajout.desc',
+      'tombes?select=*&order=date_ajout.desc&limit=5000',
       { admin: true },
     );
     const mapped = freshRemote.map(mapSupabaseRow);
@@ -658,12 +665,17 @@ function applyClientFilter(rows: Tombe[], filter: ListTombesFilter): Tombe[] {
     if (t.statut === 'non_identifiee') return false;
     if (!filter.includePending && t.statut !== 'valide' && t.statut !== 'en_attente') return false;
 
-    // Robust multi-field phonetic matching across nom, prenom, and full name
+    // Robust multi-field phonetic matching across nom, prenom, nomConjoint, and full name
     const fullName = `${t.nom} ${t.prenom}`;
     const reverseFullName = `${t.prenom} ${t.nom}`;
+    const spouseCombined = t.nomConjoint ? `${t.nom} ${t.nomConjoint}` : '';
+    const spouseWithFirst = t.nomConjoint ? `${t.prenom} ${t.nomConjoint}` : '';
     const matchesQuery =
       phoneticMatches(surnameQuery, t.nom) ||
       phoneticMatches(surnameQuery, t.prenom) ||
+      (t.nomConjoint && phoneticMatches(surnameQuery, t.nomConjoint)) ||
+      (spouseCombined && phoneticMatches(surnameQuery, spouseCombined)) ||
+      (spouseWithFirst && phoneticMatches(surnameQuery, spouseWithFirst)) ||
       phoneticMatches(surnameQuery, fullName) ||
       phoneticMatches(surnameQuery, reverseFullName);
 
@@ -673,6 +685,7 @@ function applyClientFilter(rows: Tombe[], filter: ListTombesFilter): Tombe[] {
       const matchesFirst =
         phoneticMatches(firstNameQuery, t.prenom) ||
         phoneticMatches(firstNameQuery, t.nom) ||
+        (t.nomConjoint && phoneticMatches(firstNameQuery, t.nomConjoint)) ||
         phoneticMatches(firstNameQuery, fullName);
       if (!matchesFirst) return false;
     }
@@ -749,6 +762,7 @@ async function insertTombeRecord(data: {
   id?: string;
   nom: string;
   prenom: string;
+  nomConjoint?: string | null;
   dateNaissance: string | null;
   dateDeces: string | null;
   carre: string;
@@ -766,6 +780,7 @@ async function insertTombeRecord(data: {
     id: newId,
     nom: data.nom,
     prenom: data.prenom,
+    nomConjoint: data.nomConjoint?.trim() || null,
     dateNaissance: data.dateNaissance || null,
     dateDeces: data.dateDeces || null,
     carre: data.carre,
@@ -841,6 +856,7 @@ export async function createCollaborativeTombe(input: CreateTombeInput): Promise
 
   const cleanNom = input.nom.trim().toUpperCase();
   const cleanPrenom = input.prenom.trim();
+  const cleanConjoint = input.nomConjoint?.trim() ? input.nomConjoint.trim().toUpperCase() : null;
 
   // Check explicit target tomb (either identifying an unnamed tomb or proposing a modification to an identified tomb)
   const explicitTarget = input.cibleTombeId
@@ -852,6 +868,7 @@ export async function createCollaborativeTombe(input: CreateTombeInput): Promise
     const { tombe, storageMode } = await insertTombeRecord({
       nom: cleanNom,
       prenom: cleanPrenom,
+      nomConjoint: cleanConjoint ?? explicitTarget.nomConjoint ?? null,
       dateNaissance: input.dateNaissance || explicitTarget.dateNaissance || null,
       dateDeces: input.dateDeces || explicitTarget.dateDeces || null,
       carre: input.carre.trim(),
@@ -882,6 +899,7 @@ export async function createCollaborativeTombe(input: CreateTombeInput): Promise
     const { tombe, storageMode } = await insertTombeRecord({
       nom: cleanNom,
       prenom: cleanPrenom,
+      nomConjoint: cleanConjoint,
       dateNaissance: input.dateNaissance || null,
       dateDeces: input.dateDeces || null,
       carre: input.carre.trim(),
@@ -912,6 +930,7 @@ export async function createCollaborativeTombe(input: CreateTombeInput): Promise
     const { tombe, storageMode } = await insertTombeRecord({
       nom: cleanNom,
       prenom: cleanPrenom,
+      nomConjoint: cleanConjoint,
       dateNaissance: input.dateNaissance || null,
       dateDeces: input.dateDeces || null,
       carre: input.carre.trim(),
@@ -935,6 +954,7 @@ export async function createCollaborativeTombe(input: CreateTombeInput): Promise
   const { tombe, storageMode } = await insertTombeRecord({
     nom: cleanNom,
     prenom: cleanPrenom,
+    nomConjoint: cleanConjoint,
     dateNaissance: input.dateNaissance || null,
     dateDeces: input.dateDeces || null,
     carre: input.carre.trim(),
@@ -966,13 +986,20 @@ export async function updateTombeById(id: string, patch: UpdateTombeInput): Prom
     ...current,
     nom: nextNom,
     prenom: patch.prenom !== undefined ? patch.prenom.trim() : current.prenom,
+    nomConjoint: patch.nomConjoint !== undefined ? patch.nomConjoint?.trim() || null : current.nomConjoint,
     dateNaissance:
       patch.dateNaissance !== undefined ? patch.dateNaissance || null : current.dateNaissance,
     dateDeces: patch.dateDeces !== undefined ? patch.dateDeces || null : current.dateDeces,
     carre: patch.carre !== undefined ? patch.carre.trim() : current.carre,
     regionCarre: patch.regionCarre !== undefined ? patch.regionCarre.trim() : current.regionCarre,
-    latitude: patch.latitude !== undefined ? patch.latitude : current.latitude,
-    longitude: patch.longitude !== undefined ? patch.longitude : current.longitude,
+    latitude:
+      patch.latitude !== undefined && Number.isFinite(patch.latitude)
+        ? patch.latitude
+        : current.latitude,
+    longitude:
+      patch.longitude !== undefined && Number.isFinite(patch.longitude)
+        ? patch.longitude
+        : current.longitude,
     photoUrl: null,
     notes: patch.notes !== undefined ? patch.notes?.trim() || null : current.notes,
     statut: resolvedStatut,
@@ -1030,6 +1057,7 @@ export async function approveUpdateProposal(proposalId: string): Promise<Tombe |
   const updatedTarget = await updateTombeById(target.id, {
     nom: proposal.nom,
     prenom: proposal.prenom,
+    nomConjoint: proposal.nomConjoint ?? target.nomConjoint ?? null,
     dateNaissance: proposal.dateNaissance ?? target.dateNaissance,
     dateDeces: proposal.dateDeces ?? target.dateDeces,
     carre: proposal.carre,
@@ -1082,6 +1110,7 @@ export async function restoreTombeRecord(tombe: Tombe): Promise<Tombe> {
     const updated = await updateTombeById(tombe.id, {
       nom: tombe.nom,
       prenom: tombe.prenom,
+      nomConjoint: tombe.nomConjoint ?? null,
       dateNaissance: tombe.dateNaissance,
       dateDeces: tombe.dateDeces,
       carre: tombe.carre,
@@ -1100,6 +1129,7 @@ export async function restoreTombeRecord(tombe: Tombe): Promise<Tombe> {
     id: tombe.id,
     nom: tombe.nom,
     prenom: tombe.prenom,
+    nomConjoint: tombe.nomConjoint ?? null,
     dateNaissance: tombe.dateNaissance,
     dateDeces: tombe.dateDeces,
     carre: tombe.carre,
@@ -1122,7 +1152,7 @@ export async function mergeDuplicateTombes(
   const all = await listAllTombesForAdmin();
   const primary = all.find((t) => t.id === primaryId);
   const duplicate = all.find((t) => t.id === duplicateId);
-  if (!primary || !duplicate) return null;
+  if (!primary || !duplicate || primaryId === duplicateId) return null;
 
   const originalPrimary: Tombe = { ...primary };
   const absorbedDuplicate: Tombe = { ...duplicate };
@@ -1133,6 +1163,7 @@ export async function mergeDuplicateTombes(
     .join(' · ');
 
   const updated = await updateTombeById(primaryId, {
+    nomConjoint: primary.nomConjoint ?? duplicate.nomConjoint ?? null,
     dateNaissance: primary.dateNaissance ?? duplicate.dateNaissance,
     dateDeces: primary.dateDeces ?? duplicate.dateDeces,
     photoUrl: null,
@@ -1141,5 +1172,45 @@ export async function mergeDuplicateTombes(
     cibleTombeId: null,
   });
   await deleteTombeById(duplicateId);
+  invalidateTombesCache();
   return updated ? { updated, originalPrimary, absorbedDuplicate } : null;
+}
+
+export async function bulkMergeDuplicateTombes(
+  pairs: Array<{ primaryId: string; duplicateId: string }>,
+): Promise<{
+  merged: Array<{ updated: Tombe; originalPrimary: Tombe; absorbedDuplicate: Tombe }>;
+  skippedCount: number;
+}> {
+  const redirectMap = new Map<string, string>();
+  const resolvePrimary = (id: string): string => {
+    let cur = id;
+    const seen = new Set<string>();
+    while (redirectMap.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = redirectMap.get(cur)!;
+    }
+    return cur;
+  };
+
+  const merged: Array<{ updated: Tombe; originalPrimary: Tombe; absorbedDuplicate: Tombe }> = [];
+  let skippedCount = 0;
+
+  for (const pair of pairs) {
+    const effectivePrimaryId = resolvePrimary(pair.primaryId);
+    const effectiveDuplicateId = resolvePrimary(pair.duplicateId);
+    if (!effectivePrimaryId || !effectiveDuplicateId || effectivePrimaryId === effectiveDuplicateId) {
+      skippedCount++;
+      continue;
+    }
+    const res = await mergeDuplicateTombes(effectivePrimaryId, effectiveDuplicateId);
+    if (!res) {
+      skippedCount++;
+      continue;
+    }
+    redirectMap.set(effectiveDuplicateId, res.updated.id);
+    merged.push(res);
+  }
+
+  return { merged, skippedCount };
 }

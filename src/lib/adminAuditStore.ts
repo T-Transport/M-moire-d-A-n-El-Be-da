@@ -135,11 +135,22 @@ export async function moveTombeToTrash(input: {
   originalPrimarySnapshot?: Tombe | null;
 }): Promise<TrashedTombe> {
   const now = Date.now();
+  const isLoi1807 = input.reason === 'loi_18_07';
+  const retentionMs = isLoi1807 ? 7 * 24 * 60 * 60 * 1000 : TRASH_RETENTION_MS;
+  const sanitizedTombe = isLoi1807
+    ? {
+        ...input.tombe,
+        nom: 'SUPPRIMÉ (Loi 18-07)',
+        prenom: 'SUPPRIMÉ',
+        photoUrl: null,
+      }
+    : { ...input.tombe, photoUrl: null };
+
   const entry: TrashedTombe = {
     id: crypto.randomUUID(),
-    tombe: { ...input.tombe, photoUrl: null },
+    tombe: sanitizedTombe,
     deletedAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + TRASH_RETENTION_MS).toISOString(),
+    expiresAt: new Date(now + retentionMs).toISOString(),
     deletedBy: input.deletedBy.trim().toLowerCase(),
     reason: input.reason,
     mergedIntoId: input.mergedIntoId ?? null,

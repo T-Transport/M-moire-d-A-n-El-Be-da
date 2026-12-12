@@ -18,6 +18,7 @@ import {
 import { CEMETERY_ALLEYS, LANDMARK_KIND_META } from '../data/cemeteryLandmarks.ts';
 import { authFetch } from '../lib/firebase.ts';
 import type { CemeteryLandmark, LandmarkKind } from '../types.ts';
+import { isValidLatLng, safeFlyTo } from '../lib/leafletSafe.ts';
 
 interface AdminLandmarksEditorProps {
   onLandmarksChanged: (message: string) => void;
@@ -104,8 +105,8 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     setFormDescAr(lm.descriptionAr);
     setFormLat(lm.latitude.toFixed(6));
     setFormLng(lm.longitude.toFixed(6));
-    if (flyTo && mapRef.current) {
-      mapRef.current.flyTo([lm.latitude, lm.longitude], 19, { duration: 0.45 });
+    if (flyTo && mapRef.current && isValidLatLng(lm.latitude, lm.longitude)) {
+      safeFlyTo(mapRef.current, [lm.latitude, lm.longitude], 19, { duration: 0.45 });
     }
   }, []);
 
@@ -251,6 +252,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     group.clearLayers();
 
     landmarks.forEach((lm) => {
+      if (!isValidLatLng(lm.latitude, lm.longitude)) return;
       const isSelected = !addingMode && selectedId === lm.id;
       const marker = L.marker([lm.latitude, lm.longitude], {
         draggable: true,
@@ -283,7 +285,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     const group = draftLayerRef.current;
     if (!group) return;
     group.clearLayers();
-    if (!addingMode || !draftCoords) return;
+    if (!addingMode || !draftCoords || !isValidLatLng(draftCoords.lat, draftCoords.lng)) return;
 
     const marker = L.marker([draftCoords.lat, draftCoords.lng], {
       draggable: true,
@@ -520,7 +522,7 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
             </span>
             <button
               type="button"
-              onClick={() => mapRef.current?.flyTo(CEMETERY_CENTER, 16, { duration: 0.4 })}
+              onClick={() => safeFlyTo(mapRef.current, CEMETERY_CENTER, 16, { duration: 0.4 })}
               className="inline-flex items-center gap-1 text-[#14532D] font-semibold hover:underline cursor-pointer shrink-0"
             >
               <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />

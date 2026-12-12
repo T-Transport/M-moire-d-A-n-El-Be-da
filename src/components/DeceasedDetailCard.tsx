@@ -71,6 +71,7 @@ export function DeceasedDetailCard({
   const [editOpen, setEditOpen] = useState(tombe.statut === 'non_identifiee');
   const [nom, setNom] = useState(tombe.statut === 'non_identifiee' ? '' : tombe.nom);
   const [prenom, setPrenom] = useState(tombe.statut === 'non_identifiee' ? '' : tombe.prenom);
+  const [nomConjoint, setNomConjoint] = useState(tombe.statut === 'non_identifiee' ? '' : (tombe.nomConjoint ?? ''));
   const [dateNaissance, setDateNaissance] = useState(tombe.dateNaissance ?? '');
   const [dateDeces, setDateDeces] = useState(tombe.dateDeces ?? '');
   const [regionCarre, setRegionCarre] = useState(tombe.regionCarre);
@@ -90,17 +91,19 @@ export function DeceasedDetailCard({
     setEditOpen(unnamed);
     setNom(unnamed ? '' : tombe.nom);
     setPrenom(unnamed ? '' : tombe.prenom);
+    setNomConjoint(unnamed ? '' : (tombe.nomConjoint ?? ''));
     setDateNaissance(tombe.dateNaissance ?? '');
     setDateDeces(tombe.dateDeces ?? '');
     setRegionCarre(tombe.regionCarre);
     setNotes(tombe.notes ?? '');
     setFormError(null);
     setFeedbackBanner(null);
-  }, [tombe.id, tombe.statut]);
+  }, [tombe.id, tombe.statut, tombe.nomConjoint]);
 
   const openInlineForm = () => {
     setNom(isUnnamed ? '' : tombe.nom);
     setPrenom(isUnnamed ? '' : tombe.prenom);
+    setNomConjoint(isUnnamed ? '' : (tombe.nomConjoint ?? ''));
     setDateNaissance(tombe.dateNaissance ?? '');
     setDateDeces(tombe.dateDeces ?? '');
     setRegionCarre(tombe.regionCarre);
@@ -162,6 +165,7 @@ export function DeceasedDetailCard({
         body: JSON.stringify({
           nom: nom.trim(),
           prenom: prenom.trim(),
+          nomConjoint: nomConjoint.trim() || null,
           dateNaissance: dateNaissance || null,
           dateDeces: dateDeces || null,
           carre: tombe.carre,
@@ -246,6 +250,12 @@ export function DeceasedDetailCard({
           <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#18181B] leading-snug">
             {isUnnamed ? t('unnamedTombTitle') : `${tombe.nom} ${tombe.prenom}`}
           </h2>
+          {!isUnnamed && tombe.nomConjoint && (
+            <p className="text-xs text-[#52525B] mt-0.5">
+              <span>{t('spouseBadgePrefix')}</span>
+              <span className="font-semibold text-[#18181B]">{tombe.nomConjoint}</span>
+            </p>
+          )}
           <p className="text-sm text-[#52525B] mt-0.5 tabular-nums">
             {isUnnamed
               ? t('unnamedHint')
@@ -316,6 +326,19 @@ export function DeceasedDetailCard({
                   className="w-full min-h-[40px] px-3 py-1.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
                 />
               </div>
+            </div>
+
+            <div className="mt-3">
+              <label className="block text-xs font-semibold text-[#27272A] mb-1">
+                Nom de famille du conjoint / Nom d&apos;épouse (Optionnel)
+              </label>
+              <input
+                type="text"
+                value={nomConjoint}
+                onChange={(e) => setNomConjoint(e.target.value)}
+                placeholder="Ex. DAHMANE (ex. défunte BENCHERIF épouse DAHMANE)"
+                className="w-full min-h-[40px] px-3 py-1.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm"
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -393,6 +416,14 @@ export function DeceasedDetailCard({
               </div>
               {!isUnnamed && (
                 <>
+                  {tombe.nomConjoint && (
+                    <div className="py-2.5 flex items-baseline justify-between gap-4">
+                      <dt className="text-[#52525B] shrink-0">{t('spouseSurnameLabel')}</dt>
+                      <dd className="font-semibold text-[#18181B] text-end">
+                        {tombe.nomConjoint}
+                      </dd>
+                    </div>
+                  )}
                   <div className="py-2.5 flex items-baseline justify-between gap-4">
                     <dt className="text-[#52525B] shrink-0">{t('birthDateLabel')}</dt>
                     <dd className="text-[#18181B] text-end tabular-nums">

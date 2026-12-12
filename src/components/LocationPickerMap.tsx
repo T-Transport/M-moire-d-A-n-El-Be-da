@@ -4,6 +4,7 @@ import { Crosshair } from 'lucide-react';
 import { CEMETERY_CENTER, CEMETERY_PERIMETER, CEMETERY_ZONES } from '../data/cemeteryZones.ts';
 import { isInsideCemeteryPerimeter } from '../lib/geo.ts';
 import { useI18n } from '../lib/i18n.tsx';
+import { isValidLatLng, safeFlyTo, safePanTo } from '../lib/leafletSafe.ts';
 
 interface LocationPickerMapProps {
   latitude: number;
@@ -94,7 +95,11 @@ export function LocationPickerMap({
 
     zonesLayerRef.current = L.layerGroup().addTo(map);
 
-    const marker = L.marker([latitude, longitude], {
+    const initialCoords: [number, number] = isValidLatLng(latitude, longitude)
+      ? [latitude, longitude]
+      : CEMETERY_CENTER;
+
+    const marker = L.marker(initialCoords, {
       draggable: true,
       icon: createPickerIcon(),
     }).addTo(map);
@@ -188,7 +193,7 @@ export function LocationPickerMap({
   useEffect(() => {
     const map = mapRef.current;
     const marker = markerRef.current;
-    if (!map || !marker) return;
+    if (!map || !marker || !isValidLatLng(latitude, longitude)) return;
 
     if (isInsideCemeteryPerimeter(latitude, longitude)) {
       lastValidCoordsRef.current = [latitude, longitude];
@@ -197,14 +202,14 @@ export function LocationPickerMap({
     const current = marker.getLatLng();
     if (Math.abs(current.lat - latitude) > 1e-6 || Math.abs(current.lng - longitude) > 1e-6) {
       marker.setLatLng([latitude, longitude]);
-      map.panTo([latitude, longitude], { animate: true });
+      safePanTo(map, [latitude, longitude], { animate: true });
     }
 
     if (accuracyCircleRef.current) {
       accuracyCircleRef.current.remove();
       accuracyCircleRef.current = null;
     }
-    if (accuracyMeters !== null && accuracyMeters > 0) {
+    if (accuracyMeters !== null && Number.isFinite(accuracyMeters) && accuracyMeters > 0) {
       accuracyCircleRef.current = L.circle([latitude, longitude], {
         radius: Math.min(accuracyMeters, 80),
         color: '#14532D',
@@ -249,7 +254,7 @@ export function LocationPickerMap({
 
         <button
           type="button"
-          onClick={() => mapRef.current?.flyTo(CEMETERY_CENTER, 18, { duration: 0.5 })}
+          onClick={() => safeFlyTo(mapRef.current, CEMETERY_CENTER, 18, { duration: 0.5 })}
           className="inline-flex items-center justify-center w-10 h-10 bg-white border border-[#D4D0C5] rounded-xl shadow-md text-[#18181B] hover:text-[#14532D] cursor-pointer"
           title="Recentrer sur Aïn El Beïda"
           aria-label="Recentrer sur Aïn El Beïda"

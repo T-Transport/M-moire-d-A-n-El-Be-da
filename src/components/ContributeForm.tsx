@@ -34,6 +34,7 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
   const [nonIdentifiee, setNonIdentifiee] = useState(false);
   const [nom, setNom] = useState('');
   const [prenom, setPrenom] = useState('');
+  const [nomConjoint, setNomConjoint] = useState('');
   const [dateNaissance, setDateNaissance] = useState('');
   const [dateDeces, setDateDeces] = useState('');
   const [carre, setCarre] = useState<string>(initialDetected.carre);
@@ -187,6 +188,7 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
     const payload = {
       nom: nom.trim(),
       prenom: prenom.trim(),
+      nomConjoint: nomConjoint.trim() || null,
       dateNaissance: nonIdentifiee ? null : dateNaissance || null,
       dateDeces: nonIdentifiee ? null : dateDeces || null,
       carre,
@@ -204,6 +206,7 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
         id: queued.id,
         nom: nonIdentifiee ? 'Tombe sans nom' : payload.nom.toUpperCase(),
         prenom: nonIdentifiee ? 'Non identifiée' : payload.prenom,
+        nomConjoint: payload.nomConjoint,
         dateNaissance: payload.dateNaissance,
         dateDeces: payload.dateDeces,
         carre: payload.carre,
@@ -383,6 +386,23 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
                         className="w-full min-h-[44px] px-3.5 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
                       />
                     </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="contrib-conjoint" className="block text-xs font-semibold text-[#27272A] mb-1.5">
+                      Nom de famille du conjoint / Nom d&apos;épouse (Optionnel)
+                    </label>
+                    <input
+                      id="contrib-conjoint"
+                      type="text"
+                      value={nomConjoint}
+                      onChange={(e) => setNomConjoint(e.target.value)}
+                      placeholder="Ex. DAHMANE (ex. défunte BENCHERIF épouse DAHMANE)"
+                      className="w-full min-h-[44px] px-3.5 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
+                    />
+                    <p className="text-[11px] text-[#52525B] mt-1">
+                      Facilite la recherche des femmes mariées par leur nom de naissance ou le nom de famille du conjoint.
+                    </p>
                   </div>
 
                   {/* Nearby Duplicate Surname Warning within 30M */}
