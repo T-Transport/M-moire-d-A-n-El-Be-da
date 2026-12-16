@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { AdminMessage, AdminMessageMotif, AdminMessageStatut } from '../types.ts';
+import { buildSupabaseRestHeaders, getSupabaseRestConfig } from './supabaseConfig.ts';
 
 const LOCAL_MESSAGES_PATH = path.resolve(process.cwd(), 'data', 'messages.json');
 
@@ -15,31 +16,6 @@ interface SupabaseMessageRow {
   message: string;
   statut: string;
   date_creation: string;
-}
-
-function getSupabaseConfig(): { url: string; secretKey: string } | null {
-  const url = (process.env.SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
-  const secretKey = (
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
-  if (!url || !secretKey) return null;
-  return { url, secretKey };
-}
-
-function buildHeaders(apiKey: string, extra?: Record<string, string>) {
-  const headers: Record<string, string> = {
-    apikey: apiKey,
-    'Content-Type': 'application/json',
-    ...extra,
-  };
-  if (apiKey.startsWith('eyJ')) {
-    headers['Authorization'] = `Bearer ${apiKey}`;
-  }
-  return headers;
 }
 
 function mapRow(row: SupabaseMessageRow): AdminMessage {
@@ -100,12 +76,12 @@ export async function createAdminMessage(input: CreateAdminMessageInput): Promis
     dateCreation: new Date().toISOString(),
   };
 
-  const cfg = getSupabaseConfig();
+  const cfg = getSupabaseRestConfig();
   if (cfg) {
     try {
       const res = await fetch(`${cfg.url}/rest/v1/admin_messages`, {
         method: 'POST',
-        headers: buildHeaders(cfg.secretKey, { Prefer: 'return=representation' }),
+        headers: buildSupabaseRestHeaders(cfg.secretKey, { Prefer: 'return=representation' }),
         body: JSON.stringify({
           id: created.id,
           motif: created.motif,
@@ -121,9 +97,12 @@ export async function createAdminMessage(input: CreateAdminMessageInput): Promis
       if (res.ok) {
         const rows = (await res.json()) as SupabaseMessageRow[];
         if (rows[0]) return mapRow(rows[0]);
+        return created;
       }
-    } catch {
-      // Gracefully fall back to local JSON store if admin_messages table is not created yet
+      const errText = await res.text().catch(() => '');
+      console.error(`Supabase admin_messages POST failed (${res.status}):`, errText);
+    } catch (err) {
+      console.error('Supabase admin_messages POST error:', err);
     }
   }
 
@@ -149,22 +128,24 @@ function filterActiveMessages(items: AdminMessage[]): AdminMessage[] {
 }
 
 export async function listAdminMessages(): Promise<AdminMessage[]> {
-  const cfg = getSupabaseConfig();
+  const cfg = getSupabaseRestConfig();
   if (cfg) {
     try {
       const res = await fetch(
         `${cfg.url}/rest/v1/admin_messages?select=*&order=date_creation.desc`,
         {
           method: 'GET',
-          headers: buildHeaders(cfg.secretKey),
+          headers: buildSupabaseRestHeaders(cfg.secretKey),
         },
       );
       if (res.ok) {
         const rows = (await res.json()) as SupabaseMessageRow[];
         return filterActiveMessages(rows.map(mapRow));
       }
-    } catch {
-      // Fall back to local JSON store
+      const errText = await res.text().catch(() => '');
+      console.error(`Supabase admin_messages GET failed (${res.status}):`, errText);
+    } catch (err) {
+      console.error('Supabase admin_messages GET error:', err);
     }
   }
 
@@ -180,23 +161,26 @@ export async function updateAdminMessageStatus(
   id: string,
   statut: AdminMessageStatut,
 ): Promise<AdminMessage | null> {
-  const cfg = getSupabaseConfig();
+  const cfg = getSupabaseRestConfig();
   if (cfg) {
     try {
       const res = await fetch(
         `${cfg.url}/rest/v1/admin_messages?id=eq.${encodeURIComponent(id)}`,
         {
           method: 'PATCH',
-          headers: buildHeaders(cfg.secretKey, { Prefer: 'return=representation' }),
+          headers: buildSupabaseRestHeaders(cfg.secretKey, { Prefer: 'return=representation' }),
           body: JSON.stringify({ statut }),
         },
       );
       if (res.ok) {
         const rows = (await res.json()) as SupabaseMessageRow[];
         if (rows[0]) return mapRow(rows[0]);
+      } else {
+        const errText = await res.text().catch(() => '');
+        console.error(`Supabase admin_messages PATCH failed (${res.status}):`, errText);
       }
-    } catch {
-      // Fall back to local JSON store
+    } catch (err) {
+      console.error('Supabase admin_messages PATCH error:', err);
     }
   }
 
@@ -209,22 +193,25 @@ export async function updateAdminMessageStatus(
 }
 
 export async function deleteAdminMessageById(id: string): Promise<boolean> {
-  const cfg = getSupabaseConfig();
+  const cfg = getSupabaseRestConfig();
   if (cfg) {
     try {
       const res = await fetch(
         `${cfg.url}/rest/v1/admin_messages?id=eq.${encodeURIComponent(id)}`,
         {
           method: 'DELETE',
-          headers: buildHeaders(cfg.secretKey, { Prefer: 'return=representation' }),
+          headers: buildSupabaseRestHeaders(cfg.secretKey, { Prefer: 'return=representation' }),
         },
       );
       if (res.ok) {
-        const rows = (await res.json()) as SupabaseMessageRow[];
+        const rows = (await res.json().catch(() => [])) as SupabaseMessageRow[];
         if (rows.length > 0) return true;
+      } else {
+        const errText = await res.text().catch(() => '');
+        console.error(`Supabase admin_messages DELETE failed (${res.status}):`, errText);
       }
-    } catch {
-      // Fall back to local JSON store
+    } catch (err) {
+      console.error('Supabase admin_messages DELETE error:', err);
     }
   }
 

@@ -7,6 +7,8 @@ import {
   Cloud,
   DatabaseBackup,
   Download,
+  Eye,
+  EyeOff,
   FileText,
   GitMerge,
   HelpCircle,
@@ -25,13 +27,16 @@ import {
   Users,
   X,
   MapPin,
+  Activity,
 } from 'lucide-react';
 import { auth, authFetch, logOut, signInWithGoogle } from '../lib/firebase.ts';
+import { SystemDiagnosticModal } from './SystemDiagnosticModal.tsx';
 import type {
   AdminAccount,
   AdminAuditEntry,
   AdminMessage,
   AdminMessageMotif,
+  CemeteryVisibilityItem,
   DuplicateGroup,
   KeepAliveBotStatus,
   StorageSyncStatus,
@@ -56,7 +61,7 @@ interface AdminDashboardProps {
   onDataMutated: () => void;
 }
 
-type AdminTab = 'pending' | 'all' | 'duplicates' | 'messages' | 'landmarks' | 'map' | 'history' | 'admins';
+type AdminTab = 'pending' | 'all' | 'duplicates' | 'messages' | 'cemeteries' | 'landmarks' | 'map' | 'history' | 'admins';
 
 const MOTIF_LABELS: Record<AdminMessageMotif, { label: string; colorClass: string }> = {
   suppression: {
@@ -90,6 +95,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
   const [tombes, setTombes] = useState<Tombe[]>([]);
   const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([]);
   const [messages, setMessages] = useState<AdminMessage[]>([]);
+  const [cemeteries, setCemeteries] = useState<CemeteryVisibilityItem[]>([]);
   const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
   const [trashedTombes, setTrashedTombes] = useState<TrashedTombe[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditEntry[]>([]);
@@ -111,6 +117,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [diagnosticModalOpen, setDiagnosticModalOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('pending');
   const [search, setSearch] = useState('');
@@ -225,13 +232,14 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
 
       setAdminStatus('authorized');
 
-      const [tombesRes, messagesRes, adminsRes, trashRes, auditRes, botRes] = await Promise.all([
+      const [tombesRes, messagesRes, adminsRes, trashRes, auditRes, botRes, cemRes] = await Promise.all([
         authFetch('/api/admin/tombes'),
         authFetch('/api/admin/messages'),
         authFetch('/api/admin/admins'),
         authFetch('/api/admin/trash'),
         authFetch('/api/admin/audit'),
         authFetch('/api/admin/bot-status'),
+        authFetch('/api/admin/cemeteries'),
       ]);
       const data = await tombesRes.json();
       if (!tombesRes.ok) {
@@ -268,6 +276,10 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         const botData = await botRes.json();
         if (botData.bot) setBotStatus(botData.bot);
       }
+      if (cemRes.ok) {
+        const cemData = await cemRes.json();
+        setCemeteries(cemData.cemeteries ?? []);
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erreur de connexion au serveur.';
       setAdminStatus((prev) => (prev === 'authorized' ? 'authorized' : 'forbidden'));
@@ -287,6 +299,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
       setTombes([]);
       setDuplicates([]);
       setMessages([]);
+      setCemeteries([]);
       setAdminAccounts([]);
       setTrashedTombes([]);
       setAuditLogs([]);
@@ -302,7 +315,12 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
     source.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === 'pending_review' || msg.type === 'sync' || msg.type === 'delete') {
+        if (
+          msg.type === 'pending_review' ||
+          msg.type === 'sync' ||
+          msg.type === 'delete' ||
+          msg.type === 'cemeteries_updated'
+        ) {
           loadAdminData();
         }
       } catch {
@@ -627,6 +645,39 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
       );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Erreur lors de la fusion.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleCemeteryVisibility = async (cem: CemeteryVisibilityItem) => {
+    const nextVisible = !cem.visible;
+    setBusyId(`cem-${cem.id}`);
+    setError(null);
+    try {
+      const res = await authFetch(`/api/admin/cemeteries/${encodeURIComponent(cem.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ visible: nextVisible }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Modification impossible.');
+      setCemeteries((prev) =>
+        prev.map((item) =>
+          item.id === cem.id
+            ? { ...item, visible: nextVisible, statut: nextVisible ? 'actif' : 'cache' }
+            : item,
+        ),
+      );
+      onDataMutated();
+      showTempFeedback(
+        nextVisible
+          ? `${cem.nom_fr} est désormais affiché : visible sur la carte, la recherche et les contributions.`
+          : `${cem.nom_fr} est désormais masqué au public (carte, recherche et contributions désactivées).`,
+      );
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : 'Erreur lors de la mise à jour de la visibilité.',
+      );
     } finally {
       setBusyId(null);
     }
@@ -1008,15 +1059,25 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSyncNow}
-            disabled={syncingNow}
-            className="min-h-[38px] px-3.5 py-1.5 bg-[#F7F6F2] hover:bg-[#EFECE6] border border-[#D4D0C5] rounded-xl text-xs font-semibold text-[#14532D] inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncingNow ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{syncingNow ? 'Synchronisation…' : 'Synchroniser maintenant'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDiagnosticModalOpen(true)}
+              className="min-h-[38px] px-3.5 py-1.5 bg-[#14532D]/10 hover:bg-[#14532D]/20 border border-[#14532D]/35 rounded-xl text-xs font-bold text-[#14532D] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Diagnostic Système</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSyncNow}
+              disabled={syncingNow}
+              className="min-h-[38px] px-3.5 py-1.5 bg-[#F7F6F2] hover:bg-[#EFECE6] border border-[#D4D0C5] rounded-xl text-xs font-semibold text-[#14532D] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingNow ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>{syncingNow ? 'Synchronisation…' : 'Synchroniser maintenant'}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1158,6 +1219,20 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('cemeteries')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-lg min-h-[38px] whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
+              activeTab === 'cemeteries'
+                ? 'bg-white text-[#18181B] shadow-sm'
+                : 'text-[#52525B] hover:text-[#18181B]'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              Cimetières ({cemeteries.filter((c) => c.visible).length}/{cemeteries.length})
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('landmarks')}
             className={`px-3.5 py-2 text-xs font-semibold rounded-lg min-h-[38px] whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
               activeTab === 'landmarks'
@@ -1210,6 +1285,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
 
         {activeTab !== 'duplicates' &&
           activeTab !== 'messages' &&
+          activeTab !== 'cemeteries' &&
           activeTab !== 'landmarks' &&
           activeTab !== 'map' &&
           activeTab !== 'admins' &&
@@ -1231,7 +1307,99 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
       </div>
 
       {/* Content Area */}
-      {activeTab === 'landmarks' ? (
+      {activeTab === 'cemeteries' ? (
+        <div className="space-y-4">
+          <div className="bg-white border border-[#E4E2DC] rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-[#18181B]">
+                Visibilité publique des cimetières
+              </h2>
+              <p className="text-xs text-[#52525B] mt-1 leading-relaxed">
+                Contrôlez quels cimetières sont visibles pour les visiteurs. Lorsqu&apos;un cimetière est{' '}
+                <strong>caché</strong>, il disparaît de l&apos;accueil et de la carte, et la recherche
+                ainsi que l&apos;ajout de tombes y sont bloqués sans supprimer ses fiches en base.
+              </p>
+            </div>
+            <div className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-[#14532D]/10 text-[#14532D] shrink-0 tabular-nums">
+              {cemeteries.filter((c) => c.visible).length} / {cemeteries.length} affichés
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#E4E2DC] rounded-2xl divide-y divide-[#EFECE6] overflow-hidden">
+            {cemeteries.map((cem) => (
+              <div
+                key={cem.id}
+                className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
+                  cem.visible ? 'bg-white' : 'bg-[#F7F6F2]/80'
+                }`}
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm sm:text-base font-semibold text-[#18181B]">
+                      {cem.nom_fr}
+                    </h3>
+                    <span dir="rtl" lang="ar" className="text-xs font-medium text-[#52525B]">
+                      ({cem.nom_ar})
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                        cem.visible
+                          ? 'bg-[#14532D]/10 text-[#14532D] border-[#14532D]/25'
+                          : 'bg-[#FEF2F2] text-[#991B1B] border-[#DC2626]/25'
+                      }`}
+                    >
+                      {cem.visible ? (
+                        <>
+                          <Eye className="w-3 h-3" aria-hidden="true" />
+                          <span>Affiché (recherche &amp; contribution actives)</span>
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff className="w-3 h-3" aria-hidden="true" />
+                          <span>Caché au public</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-[#52525B]">
+                    {cem.commune_fr} ({cem.wilaya_code}) · {cem.zonesCount} carré(s) ·{' '}
+                    <span className="font-mono">
+                      {cem.latitude.toFixed(4)}, {cem.longitude.toFixed(4)}
+                    </span>
+                  </p>
+                  <p className="text-xs text-[#3F3F46]">{cem.description_fr}</p>
+                </div>
+
+                <div className="shrink-0">
+                  <button
+                    type="button"
+                    disabled={busyId === `cem-${cem.id}`}
+                    onClick={() => handleToggleCemeteryVisibility(cem)}
+                    className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 border transition-colors cursor-pointer disabled:opacity-60 ${
+                      cem.visible
+                        ? 'bg-white hover:bg-[#FEF2F2] text-[#991B1B] border-[#D4D0C5] hover:border-[#DC2626]/40'
+                        : 'bg-[#14532D] hover:bg-[#166534] text-white border-[#14532D]'
+                    }`}
+                  >
+                    {cem.visible ? (
+                      <>
+                        <EyeOff className="w-4 h-4" aria-hidden="true" />
+                        <span>Cacher</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                        <span>Afficher</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : activeTab === 'landmarks' ? (
         <AdminLandmarksEditor
           onLandmarksChanged={(msg) => {
             showTempFeedback(msg);
@@ -2269,6 +2437,11 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
           </div>
         </div>
       )}
+
+      <SystemDiagnosticModal
+        isOpen={diagnosticModalOpen}
+        onClose={() => setDiagnosticModalOpen(false)}
+      />
     </main>
   );
 }

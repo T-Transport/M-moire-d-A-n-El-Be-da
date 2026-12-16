@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CEMETERY_ALLEYS, CEMETERY_LANDMARKS } from '../data/cemeteryLandmarks.ts';
 import { detectCemeteryLocation } from './geo.ts';
+import { buildSupabaseRestHeaders, getSupabaseRestConfig } from './supabaseConfig.ts';
 import type { CemeteryAlley, CemeteryLandmark, LandmarkKind } from '../types.ts';
 
 const LANDMARKS_FILE_PATH = path.resolve(process.cwd(), 'data', 'landmarks.json');
@@ -39,38 +40,15 @@ interface SupabaseLandmarkRow {
   est_praticable?: boolean | null;
 }
 
-function getSupabaseConfig() {
-  const rawUrl =
-    process.env['SUPABASE_URL'] ??
-    process.env['VITE_SUPABASE_URL'] ??
-    'https://zsbkvjljpmbcospfwkxy.supabase.co';
-  const rawSec =
-    process.env['SUPABASE_SECRET_KEY'] ??
-    process.env['SUPABASE_SERVICE_ROLE_KEY'] ??
-    process.env['VITE_SUPABASE_SECRET_KEY'] ??
-    process.env['SUPABASE_PUBLISHABLE_KEY'] ??
-    'sb_secret_dLmxxmp4Hi292jDEPsEZFQ_ZR0GMfiF';
-
-  const url = rawUrl.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
-  const secretKey = rawSec.trim().replace(/^["']|["']$/g, '');
-  if (!url.startsWith('https://') || !secretKey) return null;
-  return { url, secretKey };
-}
-
 async function supabaseLandmarksFetch<T>(
   endpoint: string,
   options: { method?: string; body?: unknown; prefer?: string } = {},
 ): Promise<T> {
-  const cfg = getSupabaseConfig();
+  const cfg = getSupabaseRestConfig();
   if (!cfg) throw new Error('Supabase non configuré.');
-  const headers: Record<string, string> = {
-    apikey: cfg.secretKey,
-    'Content-Type': 'application/json',
-  };
-  if (cfg.secretKey.startsWith('eyJ')) {
-    headers['Authorization'] = `Bearer ${cfg.secretKey}`;
-  }
-  if (options.prefer) headers['Prefer'] = options.prefer;
+  const extra: Record<string, string> = {};
+  if (options.prefer) extra['Prefer'] = options.prefer;
+  const headers = buildSupabaseRestHeaders(cfg.secretKey, extra);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
@@ -224,9 +202,11 @@ async function ensureLoadedFromStorage(): Promise<void> {
   const localLandmarks = await readLandmarksFromDisk();
   const localAlleyStatuses = await readAlleyStatusesFromDisk();
 
-  // Attempt Supabase sync (table `landmarks` if provisioned); seamlessly fall back to local JSON
+  // Attempt Supabase sync (table `landmarks` with est_praticable); seamlessly fall back to local JSON if unreachable
   try {
-    const remoteRows = await supabaseLandmarksFetch<SupabaseLandmarkRow[]>('landmarks?select=*');
+    const remoteRows = await supabaseLandmarksFetch<SupabaseLandmarkRow[]>(
+      'landmarks?select=id,kind,name_fr,name_ar,description_fr,description_ar,latitude,longitude,near_carre,est_praticable',
+    );
     if (Array.isArray(remoteRows) && remoteRows.length > 0) {
       const remoteLandmarks: CemeteryLandmark[] = [];
       const remoteAlleyMap: Record<string, boolean> = { ...localAlleyStatuses };
@@ -248,9 +228,16 @@ async function ensureLoadedFromStorage(): Promise<void> {
       await writeAlleyStatusesToDisk(remoteAlleyMap);
       loadedFromStorage = true;
       return;
+    } else if (Array.isArray(remoteRows) && remoteRows.length === 0 && localLandmarks.length > 0) {
+      // Seed the empty remote `landmarks` table with the 17 default bilingual landmarks
+      await supabaseLandmarksFetch('landmarks?on_conflict=id', {
+        method: 'POST',
+        body: localLandmarks.map(toSupabaseLandmarkPayload),
+        prefer: 'resolution=ignore-duplicates,return=minimal',
+      });
     }
-  } catch {
-    // Table `landmarks` not yet created in Supabase or unreachable -> use local backup transparently
+  } catch (err) {
+    console.warn('Supabase landmarks sync fallback to local JSON:', err instanceof Error ? err.message : err);
   }
 
   cachedLandmarks = localLandmarks;

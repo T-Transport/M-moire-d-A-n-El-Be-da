@@ -12,6 +12,8 @@ import {
 import type { AdminMessageMotif, ConfirmationNotice, Tombe } from '../types.ts';
 import { useI18n } from '../lib/i18n.tsx';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 interface AboutContactViewProps {
   prefillTombe?: Tombe | null;
   onClearPrefill?: () => void;
@@ -40,12 +42,13 @@ export function AboutContactView({
 
   useEffect(() => {
     if (prefillTombe) {
-      setTombeId(prefillTombe.id);
+      setTombeId(UUID_REGEX.test(prefillTombe.id) ? prefillTombe.id : null);
       setTombeLabel(
         prefillTombe.statut === 'non_identifiee'
           ? `${formatZone(prefillTombe.carre)} · ${formatZone(prefillTombe.regionCarre)}`
           : `${prefillTombe.nom} ${prefillTombe.prenom} · ${formatZone(prefillTombe.carre)}`,
       );
+      setError(null);
       setSubmittedSuccess(false);
     }
   }, [prefillTombe, formatZone]);
@@ -87,7 +90,7 @@ export function AboutContactView({
           motif,
           nomDemandeur: nomDemandeur.trim(),
           contact: contact.trim() || null,
-          tombeId,
+          tombeId: tombeId && UUID_REGEX.test(tombeId) ? tombeId : null,
           tombeLabel: tombeLabel.trim() || null,
           message: message.trim(),
         }),
@@ -403,7 +406,10 @@ export function AboutContactView({
                   rows={5}
                   maxLength={1500}
                   value={message}
-                  onChange={(e) => setMessage(e.target.value)}
+                  onChange={(e) => {
+                    setMessage(e.target.value);
+                    if (error) setError(null);
+                  }}
                   placeholder={
                     isAr
                       ? 'صف الخطأ أو الخلل الملاحظ، أو حدّد طلب التصحيح أو الحذف المطلوب…'
@@ -411,6 +417,9 @@ export function AboutContactView({
                   }
                   className="w-full px-3.5 py-2.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D] resize-y"
                 />
+                <p className="mt-1 text-[11px] text-[#71717A] text-end tabular-nums">
+                  {message.trim().length} / 1500 {isAr ? '(الحد الأدنى 10 أحرف)' : '(min. 10 caractères)'}
+                </p>
               </div>
 
               <div className="flex items-start gap-2 text-[11px] text-[#52525B] bg-[#F7F6F2] border border-[#E4E2DC] rounded-xl px-3 py-2.5">

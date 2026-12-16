@@ -1,10 +1,10 @@
 {
-  "lastRunAt": "2026-12-11T14:16:49.541Z",
-  "lastTrigger": "admin_manual",
-  "lastStatus": "local_only",
-  "lastMessage": "Sauvegarde locale vérifiée (5 fiches) — Supabase non encore configuré.",
-  "totalRuns": 2,
-  "recordsChecked": 5,
+  "lastRunAt": "2026-12-14T07:50:57.157Z",
+  "lastTrigger": "startup",
+  "lastStatus": "ok",
+  "lastMessage": "Base Supabase maintenue active (données identiques : 9 fiches vérifiées + écriture anti-pause effectuée).",
+  "totalRuns": 4,
+  "recordsChecked": 9,
   "recordsSynced": 0,
-  "heartbeatWritten": false
+  "heartbeatWritten": true
 }

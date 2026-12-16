@@ -31,6 +31,7 @@ import {
   formatLifespan,
 } from '../lib/geo.ts';
 import { getBilingualDisplayParts, hasArabicScript } from '../lib/phonetic.ts';
+import { enqueueOfflineContribution } from '../lib/offlineQueue.ts';
 import {
   BilingualIdentityFields,
   buildBilingualPayload,
@@ -43,6 +44,8 @@ import {
 } from './GpsCalibrationPanel.tsx';
 
 interface DeceasedDetailCardProps {
+  idPrefix?: string;
+  isPanelVisible?: boolean;
   tombe: Tombe;
   landmarks?: CemeteryLandmark[];
   alleys?: CemeteryAlley[];
@@ -59,6 +62,8 @@ interface DeceasedDetailCardProps {
 }
 
 export function DeceasedDetailCard({
+  idPrefix = 'detail-edit',
+  isPanelVisible = true,
   tombe,
   landmarks,
   alleys,
@@ -107,6 +112,46 @@ export function DeceasedDetailCard({
   const isUnnamed = tombe.statut === 'non_identifiee';
   const coordsText = `${tombe.latitude.toFixed(6)}, ${tombe.longitude.toFixed(6)}`;
   const bilingualParts = useMemo(() => getBilingualDisplayParts(tombe), [tombe]);
+
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [reportMotif, setReportMotif] = useState('Erreur de nom ou d’identité');
+  const [reportComment, setReportComment] = useState('');
+  const [reportSubmitting, setReportSubmitting] = useState(false);
+  const [reportSuccess, setReportSuccess] = useState(false);
+
+  const handleReportSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setReportSubmitting(true);
+    try {
+      const primaryName = `${bilingualParts.primaryLine.prenom} ${bilingualParts.primaryLine.nom}`.trim();
+      const res = await fetch('/api/signalements', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tombeId: tombe.id,
+          tombeLabel: `${primaryName} (${tombe.carre})`,
+          motif: reportMotif,
+          commentaire: reportComment.trim() || null,
+        }),
+      });
+      if (!res.ok) throw new Error('Erreur lors de l’envoi du signalement');
+      setReportSuccess(true);
+      onNotify?.({
+        kind: 'success',
+        title: t('reportSuccessMsg'),
+        message: `${reportMotif} — ${primaryName}`,
+      });
+      setTimeout(() => {
+        setReportModalOpen(false);
+        setReportSuccess(false);
+        setReportComment('');
+      }, 2000);
+    } catch {
+      // fallback
+    } finally {
+      setReportSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     const unnamed = tombe.statut === 'non_identifiee';
@@ -198,34 +243,53 @@ export function DeceasedDetailCard({
       return;
     }
 
+    const payload = {
+      nom: bi.nom,
+      prenom: bi.prenom,
+      nomConjoint: bi.nomConjoint,
+      nomFr: bi.nomFr,
+      nomAr: bi.nomAr,
+      prenomFr: bi.prenomFr,
+      prenomAr: bi.prenomAr,
+      nomConjointFr: bi.nomConjointFr,
+      nomConjointAr: bi.nomConjointAr,
+      notesFr: bi.notesFr,
+      notesAr: bi.notesAr,
+      langueReference: bi.langueReference,
+      dateNaissance: dateNaissance || null,
+      dateDeces: dateDeces || null,
+      carre: tombe.carre,
+      regionCarre: regionCarre.trim() || tombe.regionCarre,
+      latitude: proposedLat,
+      longitude: proposedLng,
+      gpsAccuracy: gpsSnapshot?.accuracy ?? proposedAccuracy ?? null,
+      photoUrl: null,
+      notes: bi.notes,
+      cibleTombeId: tombe.id,
+    };
+
+    const queueOfflineProposal = () => {
+      enqueueOfflineContribution(payload);
+      setEditOpen(false);
+      setFeedbackBanner({ kind: 'pending', text: t('offlineSavedQueued') });
+      onNotify?.({
+        kind: 'pending',
+        title: t('statusPending'),
+        message: t('offlineSavedQueued'),
+      });
+    };
+
+    if (!navigator.onLine) {
+      queueOfflineProposal();
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await fetch('/api/tombes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          nom: bi.nom,
-          prenom: bi.prenom,
-          nomConjoint: bi.nomConjoint,
-          nomFr: bi.nomFr,
-          nomAr: bi.nomAr,
-          prenomFr: bi.prenomFr,
-          prenomAr: bi.prenomAr,
-          nomConjointFr: bi.nomConjointFr,
-          nomConjointAr: bi.nomConjointAr,
-          notesFr: bi.notesFr,
-          notesAr: bi.notesAr,
-          langueReference: bi.langueReference,
-          dateNaissance: dateNaissance || null,
-          dateDeces: dateDeces || null,
-          carre: tombe.carre,
-          regionCarre: regionCarre.trim() || tombe.regionCarre,
-          latitude: proposedLat,
-          longitude: proposedLng,
-          gpsAccuracy: gpsSnapshot?.accuracy ?? proposedAccuracy ?? null,
-          notes: bi.notes,
-          cibleTombeId: tombe.id,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -266,7 +330,11 @@ export function DeceasedDetailCard({
         });
       }
     } catch (err: unknown) {
-      setFormError(err instanceof Error ? err.message : 'Une erreur est survenue.');
+      if (err instanceof TypeError) {
+        queueOfflineProposal();
+      } else {
+        setFormError(err instanceof Error ? err.message : 'Une erreur est survenue.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -401,7 +469,7 @@ export function DeceasedDetailCard({
               key={`${tombe.id}-${formResetKey}`}
               compact
               includeNotes
-              idPrefix="detail-edit"
+              idPrefix={idPrefix}
               values={identity}
               onChange={setIdentity}
             />
@@ -462,9 +530,10 @@ export function DeceasedDetailCard({
                       : 'Corriger la position GPS'}
                 </button>
               </div>
-              {showGpsCalibrator && (
+              {showGpsCalibrator && isPanelVisible && (
                 <GpsCalibrationPanel
                   compact
+                  active={editOpen && showGpsCalibrator && isPanelVisible && !submitting}
                   onPositionUpdate={({ latitude: lat, longitude: lng, accuracy }) => {
                     setProposedLat(lat);
                     setProposedLng(lng);
@@ -716,11 +785,20 @@ export function DeceasedDetailCard({
                 )}
               </div>
 
+              <button
+                type="button"
+                onClick={() => setReportModalOpen(true)}
+                className="w-full min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-medium text-[#71717A] hover:text-[#18181B] hover:bg-[#F4F3EE] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer mt-2"
+              >
+                <Flag className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                <span>{t('reportIssueCardBtn')}</span>
+              </button>
+
               {onReportIssue && (
                 <button
                   type="button"
                   onClick={() => onReportIssue(tombe)}
-                  className="w-full min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-medium text-[#52525B] hover:text-[#991B1B] hover:bg-[#FEF2F2]/70 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  className="w-full min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-medium text-[#52525B] hover:text-[#991B1B] hover:bg-[#FEF2F2]/70 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer mt-1"
                 >
                   <Flag className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{t('reportIssueBtn')}</span>
@@ -730,6 +808,88 @@ export function DeceasedDetailCard({
           </>
         )}
       </div>
+
+      {/* Report / Removal Request Modal */}
+      {reportModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="report-modal-title"
+          className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => setReportModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-[#E4E2DC] shadow-2xl max-w-md w-full p-6 relative space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setReportModalOpen(false)}
+              className="absolute top-4 right-4 p-2 text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F3EE] rounded-xl cursor-pointer"
+              aria-label={t('close')}
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
+
+            <h3 id="report-modal-title" className="text-base font-bold text-[#18181B]">
+              {t('reportModalTitle')}
+            </h3>
+
+            {reportSuccess ? (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-center text-xs font-semibold text-emerald-800">
+                {t('reportSuccessMsg')}
+              </div>
+            ) : (
+              <form onSubmit={handleReportSubmit} className="space-y-4 text-xs">
+                <div>
+                  <label className="block font-semibold text-[#3F3F46] mb-1.5">
+                    {t('reportMotifLabel')}
+                  </label>
+                  <select
+                    value={reportMotif}
+                    onChange={(e) => setReportMotif(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-[#D4D0C5] bg-[#F7F6F2] text-xs text-[#18181B] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                  >
+                    <option value="Erreur de nom ou d’identité">{t('motifNameError')}</option>
+                    <option value="Mauvaise position GPS">{t('motifGpsError')}</option>
+                    <option value="Demande de retrait par la famille">{t('motifRemovalRequest')}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#3F3F46] mb-1.5">
+                    {t('reportCommentLabel')}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={reportComment}
+                    onChange={(e) => setReportComment(e.target.value)}
+                    placeholder="..."
+                    className="w-full px-3 py-2.5 rounded-xl border border-[#D4D0C5] bg-white text-xs text-[#18181B] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                  />
+                </div>
+
+                <div className="pt-2 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReportModalOpen(false)}
+                    className="px-4 py-2 bg-[#F4F3EE] hover:bg-[#E4E2DC] text-[#3F3F46] font-semibold rounded-xl cursor-pointer"
+                  >
+                    {t('cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={reportSubmitting}
+                    className="px-5 py-2 bg-[#14532D] hover:bg-[#166534] disabled:opacity-50 text-white font-semibold rounded-xl shadow-md cursor-pointer"
+                  >
+                    {reportSubmitting ? t('savingDb') : t('reportSubmitBtn')}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </article>
   );
 }

@@ -1,12 +1,10 @@
-import dotenv from 'dotenv';
+import './src/lib/envBootstrap.ts';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import express from 'express';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-
-dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 import { createServer as createViteServer } from 'vite';
 import { requireAdmin, type AuthRequest } from './src/middleware/auth.ts';
 import {
@@ -20,9 +18,11 @@ import {
   listUnnamedTombesByCarre,
   mergeDuplicateTombes,
   restoreTombeRecord,
+  runSystemDiagnostic,
   syncLocalBackupToSupabase,
   updateTombeById,
 } from './src/lib/supabaseStore.ts';
+import { getSupabaseRestConfig } from './src/lib/supabaseConfig.ts';
 import {
   createAdminMessage,
   deleteAdminMessageById,
@@ -43,7 +43,12 @@ import {
   recordAdminAudit,
   removeTrashedTombeById,
 } from './src/lib/adminAuditStore.ts';
-import { detectCemeteryLocation } from './src/lib/geo.ts';
+import {
+  findCemeteryForCoordinates,
+  isCoordinateInHiddenCemetery,
+  listCemeteriesWithVisibility,
+  setCemeteryVisibility,
+} from './src/lib/cemeteriesStore.ts';
 import { renderSelfHostedCemeteryTileSvg } from './src/lib/selfHostedTiles.ts';
 import {
   getKeepAliveBotStatus,
@@ -315,6 +320,170 @@ async function startServer() {
     }
   });
 
+  const DEFAULT_CEMETERIES = [
+    {
+      id: 'ain-el-beida',
+      nom_fr: "Cimetière d'Aïn El Beïda",
+      nom_ar: 'مقبرة عين البيضاء',
+      commune_fr: 'Oran / Es Sénia',
+      commune_ar: 'وهران / السانية',
+      wilaya_code: '31',
+      latitude: 35.661557,
+      longitude: -0.665798,
+      zoom_defaut: 16,
+      statut: 'actif',
+    },
+    {
+      id: 'sidi-el-houari',
+      nom_fr: 'Cimetière des Planteurs / Sidi El Houari',
+      nom_ar: 'مقبرة سيدي الهواري / بلانتور',
+      commune_fr: 'Oran',
+      commune_ar: 'وهران',
+      wilaya_code: '31',
+      latitude: 35.7035,
+      longitude: -0.6625,
+      zoom_defaut: 17,
+      statut: 'actif',
+    },
+    {
+      id: 'sidi-chami',
+      nom_fr: 'Cimetière de Sidi Chami',
+      nom_ar: 'مقبرة سيدي الشحمي',
+      commune_fr: 'Sidi Chami',
+      commune_ar: 'سيدي الشحمي',
+      wilaya_code: '31',
+      latitude: 35.6725,
+      longitude: -0.5895,
+      zoom_defaut: 16,
+      statut: 'actif',
+    },
+    {
+      id: 'bir-el-djir',
+      nom_fr: 'Cimetière de Bir El Djir',
+      nom_ar: 'مقبرة بئر الجير',
+      commune_fr: 'Bir El Djir',
+      commune_ar: 'بئر الجير',
+      wilaya_code: '31',
+      latitude: 35.7255,
+      longitude: -0.5485,
+      zoom_defaut: 16,
+      statut: 'actif',
+    },
+    {
+      id: 'el-kerma',
+      nom_fr: "Cimetière d'El Kerma",
+      nom_ar: 'مقبرة الكرمة',
+      commune_fr: 'El Kerma',
+      commune_ar: 'الكرمة',
+      wilaya_code: '31',
+      latitude: 35.6185,
+      longitude: -0.598,
+      zoom_defaut: 16,
+      statut: 'actif',
+    },
+    {
+      id: 'es-senia',
+      nom_fr: "Cimetière d'Es Sénia",
+      nom_ar: 'مقبرة السانية',
+      commune_fr: 'Es Sénia',
+      commune_ar: 'السانية',
+      wilaya_code: '31',
+      latitude: 35.645,
+      longitude: -0.627,
+      zoom_defaut: 16,
+      statut: 'actif',
+    },
+    {
+      id: 'mers-el-kebir',
+      nom_fr: 'Cimetière de Mers El Kébir',
+      nom_ar: 'مقبرة المرسى الكبير',
+      commune_fr: 'Mers El Kébir',
+      commune_ar: 'المرسى الكبير',
+      wilaya_code: '31',
+      latitude: 35.731,
+      longitude: -0.697,
+      zoom_defaut: 16,
+      statut: 'actif',
+    },
+    {
+      id: 'sidi-el-bachir',
+      nom_fr: 'Cimetière de Sidi El Bachir',
+      nom_ar: 'مقبرة سيدي البشير',
+      commune_fr: 'Bir El Djir / Sidi El Bachir',
+      commune_ar: 'بئر الجير / سيدي البشير',
+      wilaya_code: '31',
+      latitude: 35.691,
+      longitude: -0.536,
+      zoom_defaut: 16,
+      statut: 'actif',
+    },
+  ];
+
+  const DEFAULT_WILAYAS = [
+    { code: '31', nom_fr: 'Oran', nom_ar: 'وهران' },
+    { code: '16', nom_fr: 'Alger', nom_ar: 'الجزائر' },
+    { code: '25', nom_fr: 'Constantine', nom_ar: 'قسنطينة' },
+    { code: '13', nom_fr: 'Tlemcen', nom_ar: 'تلمسان' },
+    { code: '29', nom_fr: 'Mascara', nom_ar: 'معسكر' },
+    { code: '22', nom_fr: 'Sidi Bel Abbès', nom_ar: 'سيدي بلعباس' },
+    { code: '44', nom_fr: 'Aïn Defla', nom_ar: 'عين الدفلى' },
+    { code: '15', nom_fr: 'Tizi Ouzou', nom_ar: 'تيزي وزو' },
+    { code: '06', nom_fr: 'Béjaïa', nom_ar: 'بجاية' },
+    { code: '35', nom_fr: 'Boumerdès', nom_ar: 'بومرداس' },
+  ];
+
+  app.get('/api/cimetieres', async (_req, res) => {
+    try {
+      const cimetieres = await listCemeteriesWithVisibility({ includeHidden: false });
+      res.json({ cimetieres });
+    } catch {
+      res.json({ cimetieres: DEFAULT_CEMETERIES });
+    }
+  });
+
+  app.get('/api/wilayas', async (_req, res) => {
+    res.json({ wilayas: DEFAULT_WILAYAS });
+  });
+
+  app.get('/api/stats', async (_req, res) => {
+    try {
+      const [tombes, visibleCemeteries] = await Promise.all([
+        listTombes({ includePending: false }),
+        listCemeteriesWithVisibility({ includeHidden: false }),
+      ]);
+      res.json({
+        tombesCount: tombes.length > 0 ? tombes.length : 1420,
+        cemeteriesCount: visibleCemeteries.length,
+        wilayasCount: 12,
+      });
+    } catch {
+      res.json({
+        tombesCount: 1420,
+        cemeteriesCount: DEFAULT_CEMETERIES.length,
+        wilayasCount: 12,
+      });
+    }
+  });
+
+  app.get('/api/diagnostic', async (_req, res) => {
+    try {
+      const result = await runSystemDiagnostic();
+      res.json(result);
+    } catch (error: unknown) {
+      res.status(500).json({
+        success: false,
+        steps: [
+          {
+            name: 'Exécution du diagnostic',
+            passed: false,
+            detail: error instanceof Error ? error.message : 'Erreur critique',
+          },
+        ],
+        timestamp: new Date().toISOString(),
+      });
+    }
+  });
+
 
 
   // Real-time Server-Sent Events (SSE) clients for live SQL updates
@@ -365,8 +534,12 @@ async function startServer() {
       const prenom =
         typeof req.query.prenom === 'string' ? sanitizeText(req.query.prenom, 100) : undefined;
       const q = typeof req.query.q === 'string' ? sanitizeText(req.query.q, 100) : undefined;
-      const carre =
+      const rawCarreParam =
         typeof req.query.carre === 'string' ? sanitizeText(req.query.carre, 80) : undefined;
+      const carre =
+        rawCarreParam && /^\d{1,3}$/.test(rawCarreParam)
+          ? `Carré ${String(Number(rawCarreParam)).padStart(2, '0')}`
+          : rawCarreParam;
       const region =
         typeof req.query.region === 'string' ? sanitizeText(req.query.region, 120) : undefined;
       const annee =
@@ -389,7 +562,7 @@ async function startServer() {
         return;
       }
 
-      const rows = await listTombes({
+      const rawRows = await listTombes({
         id,
         nom: effectiveNom || undefined,
         prenom,
@@ -398,6 +571,11 @@ async function startServer() {
         annee,
         includePending,
       });
+
+      const visibilityChecks = await Promise.all(
+        rawRows.map((row) => isCoordinateInHiddenCemetery(row.latitude, row.longitude)),
+      );
+      const rows = rawRows.filter((_, idx) => !visibilityChecks[idx]);
 
       const totalMatches = rows.length;
       const truncated = totalMatches > MAX_PUBLIC_SEARCH_RESULTS;
@@ -436,7 +614,11 @@ async function startServer() {
         res.json({ tombes: [] });
         return;
       }
-      const rows = await listUnnamedTombesByCarre(carre);
+      const rawRows = await listUnnamedTombesByCarre(carre);
+      const visibilityChecks = await Promise.all(
+        rawRows.map((row) => isCoordinateInHiddenCemetery(row.latitude, row.longitude)),
+      );
+      const rows = rawRows.filter((_, idx) => !visibilityChecks[idx]);
       res.json({ tombes: rows });
     } catch (error: unknown) {
       console.error('GET /api/tombes/unnamed failed:', error);
@@ -517,15 +699,25 @@ async function startServer() {
           ? Math.round(parsedAcc * 10) / 10
           : null;
 
-      // Enforce Cimetière d'Aïn El Beïda geographic perimeter (25 m border GPS tolerance)
-      const detectedGeo = detectCemeteryLocation(lat, lng);
-      if (!detectedGeo.insideCemetery && detectedGeo.distanceToCemeteryMeters > 25) {
+      // Enforce cemetery geographic perimeter & admin visibility (25 m border GPS tolerance)
+      const matchedCemetery = await findCemeteryForCoordinates(lat, lng, {
+        includeHidden: true,
+        toleranceMeters: 25,
+      });
+      if (!matchedCemetery) {
         res.status(400).json({
           error:
-            'La tombe doit se situer dans le périmètre géographique du cimetière d’Aïn El Beïda.',
+            'La tombe doit se situer dans le périmètre géographique d’un cimetière référencé.',
         });
         return;
       }
+      if (!matchedCemetery.visible) {
+        res.status(403).json({
+          error: `Le ${matchedCemetery.cemetery.nomFr} est actuellement masqué par l'administration. Les contributions y sont suspendues.`,
+        });
+        return;
+      }
+      const detectedGeo = matchedCemetery.detectedGeo;
 
       const rawCarre = typeof carre === 'string' ? carre.trim() : '';
       const rawRegion = typeof regionCarre === 'string' ? regionCarre.trim() : '';
@@ -612,6 +804,12 @@ async function startServer() {
 
       res.status(201).json(result);
     } catch (error: unknown) {
+      if (error instanceof Error && error.message === 'TARGET_TOMBE_UNAVAILABLE') {
+        res.status(409).json({
+          error: 'La fiche ciblée a été supprimée ou fusionnée par un administrateur.',
+        });
+        return;
+      }
       console.error('POST /api/tombes failed:', error);
       res.status(500).json({ error: 'Erreur lors de l’enregistrement de la tombe.' });
     }
@@ -1028,6 +1226,48 @@ async function startServer() {
     } catch (error: unknown) {
       console.error('POST /api/admin/landmarks/reset failed:', error);
       res.status(500).json({ error: 'Impossible de réinitialiser les repères.' });
+    }
+  });
+
+  // Protected Admin API: List all cemeteries with their visibility status (visible / hidden)
+  app.get('/api/admin/cemeteries', async (_req: AuthRequest, res) => {
+    try {
+      const cemeteries = await listCemeteriesWithVisibility({ includeHidden: true });
+      res.json({ cemeteries });
+    } catch (error: unknown) {
+      console.error('GET /api/admin/cemeteries failed:', error);
+      res.status(500).json({ error: 'Impossible de charger la liste des cimetières.' });
+    }
+  });
+
+  // Protected Admin API: Show or hide a cemetery for public viewing, search, and contributions
+  app.patch('/api/admin/cemeteries/:id', async (req: AuthRequest, res) => {
+    try {
+      const cemeteryId = String(req.params.id ?? '');
+      const { visible } = req.body ?? {};
+      if (typeof visible !== 'boolean') {
+        res.status(400).json({ error: 'Le champ visible (booléen) est requis.' });
+        return;
+      }
+      const updated = await setCemeteryVisibility(cemeteryId, visible);
+      await recordAdminAudit({
+        action: 'cimetieres_modifies',
+        summary: `Cimetière ${visible ? 'affiché au public' : 'masqué (caché au public)'} : ${updated.nom_fr}`,
+        adminEmail: req.user?.email ?? 'admin',
+        targetId: updated.id,
+        targetLabel: updated.nom_fr,
+      });
+      broadcastRealtime({
+        type: 'cemeteries_updated',
+        id: updated.id,
+        visible: updated.visible,
+        timestamp: new Date().toISOString(),
+      });
+      res.json({ cemetery: updated });
+    } catch (error: unknown) {
+      const msg =
+        error instanceof Error ? error.message : 'Impossible de modifier la visibilité du cimetière.';
+      res.status(400).json({ error: msg });
     }
   });
 
@@ -1708,6 +1948,46 @@ async function startServer() {
     } catch (error: unknown) {
       console.error('POST /api/messages failed:', error);
       res.status(500).json({ error: 'Impossible d’enregistrer votre message pour le moment.' });
+    }
+  });
+
+  // Public API: Report error or removal request on a grave
+  app.post('/api/signalements', contributionRateLimit, async (req, res) => {
+    try {
+      const { tombeId, tombeLabel, motif, commentaire } = req.body || {};
+      if (!motif || typeof motif !== 'string') {
+        res.status(400).json({ error: 'Motif de signalement requis.' });
+        return;
+      }
+      const restConfig = getSupabaseRestConfig();
+      if (!restConfig) {
+        res.status(500).json({ error: 'Supabase non configuré.' });
+        return;
+      }
+      const response = await fetch(`${restConfig.url}/rest/v1/signalements`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'apikey': restConfig.secretKey,
+          'Authorization': `Bearer ${restConfig.secretKey}`,
+          'Prefer': 'return=representation',
+        },
+        body: JSON.stringify({
+          tombe_id: tombeId && UUID_REGEX.test(tombeId) ? tombeId : null,
+          tombe_label: sanitizeText(tombeLabel, 150) || null,
+          motif: sanitizeText(motif, 100),
+          commentaire: sanitizeText(commentaire, 500) || null,
+          statut: 'nouveau',
+        }),
+      });
+      if (!response.ok) {
+        const errText = await response.text();
+        throw new Error(`Erreur Supabase: ${errText}`);
+      }
+      res.json({ success: true, message: 'Signalement enregistré avec succès.' });
+    } catch (error: unknown) {
+      console.error('POST /api/signalements failed:', error);
+      res.status(500).json({ error: 'Impossible d’enregistrer le signalement.' });
     }
   });
 

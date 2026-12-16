@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { Crosshair } from 'lucide-react';
-import { CEMETERY_CENTER, CEMETERY_PERIMETER, CEMETERY_ZONES } from '../data/cemeteryZones.ts';
+import {
+  CEMETERY_CENTER,
+  CEMETERY_PERIMETER,
+  CEMETERY_ZONES,
+  type CemeteryZone,
+} from '../data/cemeteryZones.ts';
 import { isInsideCemeteryPerimeter } from '../lib/geo.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { isValidLatLng, safeFlyTo, safePanTo } from '../lib/leafletSafe.ts';
@@ -11,6 +16,10 @@ interface LocationPickerMapProps {
   longitude: number;
   accuracyMeters: number | null;
   onChange: (lat: number, lng: number) => void;
+  cemeteryCenter?: [number, number];
+  cemeteryPerimeter?: [number, number][];
+  cemeteryZones?: CemeteryZone[];
+  cemeteryLabel?: string;
 }
 
 const CRESCENT_PATH =
@@ -36,8 +45,12 @@ export function LocationPickerMap({
   longitude,
   accuracyMeters,
   onChange,
+  cemeteryCenter = CEMETERY_CENTER,
+  cemeteryPerimeter = CEMETERY_PERIMETER,
+  cemeteryZones = CEMETERY_ZONES,
+  cemeteryLabel = "Cimetière d'Aïn El Beïda",
 }: LocationPickerMapProps) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
@@ -46,8 +59,17 @@ export function LocationPickerMap({
   const satLayerRef = useRef<L.TileLayer | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  const centerRef = useRef(cemeteryCenter);
+  centerRef.current = cemeteryCenter;
+  const perimeterRef = useRef(cemeteryPerimeter);
+  perimeterRef.current = cemeteryPerimeter;
+  const zonesRef = useRef(cemeteryZones);
+  zonesRef.current = cemeteryZones;
+
   const lastValidCoordsRef = useRef<[number, number]>([latitude, longitude]);
 
+  const perimeterLayerRef = useRef<L.LayerGroup | null>(null);
   const zonesLayerRef = useRef<L.LayerGroup | null>(null);
   const [baseLayer, setBaseLayer] = useState<'satellite' | 'osm'>('satellite');
   const [currentZoom, setCurrentZoom] = useState(17);
@@ -56,8 +78,12 @@ export function LocationPickerMap({
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    const initialCoords: [number, number] = isValidLatLng(latitude, longitude)
+      ? [latitude, longitude]
+      : centerRef.current;
+
     const map = L.map(containerRef.current, {
-      center: [latitude, longitude],
+      center: initialCoords,
       zoom: 17,
       maxZoom: 20,
       minZoom: 13,
@@ -70,7 +96,7 @@ export function LocationPickerMap({
     const osm = L.tileLayer('/api/tiles/{z}/{x}/{y}.svg', {
       maxZoom: 20,
       maxNativeZoom: 20,
-      attribution: "Plan auto-hébergé · Cimetière d'Aïn El Beïda",
+      attribution: 'Plan auto-hébergé · Geo-Cimetière Oran',
     });
 
     const sat = L.tileLayer(
@@ -84,20 +110,8 @@ export function LocationPickerMap({
 
     sat.addTo(map);
 
-    // Real OpenStreetMap perimeter of Cimetière d'Aïn El Beïda
-    L.polygon(CEMETERY_PERIMETER, {
-      color: '#FDE047',
-      weight: 2.5,
-      fillColor: '#14532D',
-      fillOpacity: 0.04,
-      interactive: false,
-    }).addTo(map);
-
+    perimeterLayerRef.current = L.layerGroup().addTo(map);
     zonesLayerRef.current = L.layerGroup().addTo(map);
-
-    const initialCoords: [number, number] = isValidLatLng(latitude, longitude)
-      ? [latitude, longitude]
-      : CEMETERY_CENTER;
 
     const marker = L.marker(initialCoords, {
       draggable: true,
@@ -108,7 +122,7 @@ export function LocationPickerMap({
       const pos = marker.getLatLng();
       const nextLat = Number(pos.lat.toFixed(6));
       const nextLng = Number(pos.lng.toFixed(6));
-      if (!isInsideCemeteryPerimeter(nextLat, nextLng)) {
+      if (!isInsideCemeteryPerimeter(nextLat, nextLng, perimeterRef.current, zonesRef.current)) {
         marker.setLatLng(lastValidCoordsRef.current);
         setOutsideWarning(true);
         return;
@@ -121,7 +135,7 @@ export function LocationPickerMap({
     map.on('click', (e: L.LeafletMouseEvent) => {
       const nextLat = Number(e.latlng.lat.toFixed(6));
       const nextLng = Number(e.latlng.lng.toFixed(6));
-      if (!isInsideCemeteryPerimeter(nextLat, nextLng)) {
+      if (!isInsideCemeteryPerimeter(nextLat, nextLng, perimeterRef.current, zonesRef.current)) {
         setOutsideWarning(true);
         return;
       }
@@ -151,11 +165,25 @@ export function LocationPickerMap({
   }, []);
 
   useEffect(() => {
+    const pGroup = perimeterLayerRef.current;
+    if (pGroup) {
+      pGroup.clearLayers();
+      L.polygon(cemeteryPerimeter, {
+        color: '#FDE047',
+        weight: 2.5,
+        fillColor: '#14532D',
+        fillOpacity: 0.04,
+        interactive: false,
+      }).addTo(pGroup);
+    }
+  }, [cemeteryPerimeter]);
+
+  useEffect(() => {
     const group = zonesLayerRef.current;
     if (!group) return;
     group.clearLayers();
 
-    CEMETERY_ZONES.forEach((zone) => {
+    cemeteryZones.forEach((zone) => {
       const poly = L.polygon(zone.coordinates, {
         color: baseLayer === 'satellite' ? '#FFFFFF' : zone.color,
         weight: 1.25,
@@ -174,7 +202,14 @@ export function LocationPickerMap({
 
       poly.addTo(group);
     });
-  }, [baseLayer, currentZoom]);
+  }, [baseLayer, currentZoom, cemeteryZones]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    setOutsideWarning(false);
+    safeFlyTo(map, cemeteryCenter, 17, { duration: 0.5 });
+  }, [cemeteryCenter]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -195,7 +230,7 @@ export function LocationPickerMap({
     const marker = markerRef.current;
     if (!map || !marker || !isValidLatLng(latitude, longitude)) return;
 
-    if (isInsideCemeteryPerimeter(latitude, longitude)) {
+    if (isInsideCemeteryPerimeter(latitude, longitude, perimeterRef.current, zonesRef.current)) {
       lastValidCoordsRef.current = [latitude, longitude];
     }
 
@@ -254,10 +289,10 @@ export function LocationPickerMap({
 
         <button
           type="button"
-          onClick={() => safeFlyTo(mapRef.current, CEMETERY_CENTER, 18, { duration: 0.5 })}
+          onClick={() => safeFlyTo(mapRef.current, centerRef.current, 18, { duration: 0.5 })}
           className="inline-flex items-center justify-center w-10 h-10 bg-white border border-[#D4D0C5] rounded-xl shadow-md text-[#18181B] hover:text-[#14532D] cursor-pointer"
-          title="Recentrer sur Aïn El Beïda"
-          aria-label="Recentrer sur Aïn El Beïda"
+          title={lang === 'ar' ? `إعادة التمركز على ${cemeteryLabel}` : `Recentrer sur ${cemeteryLabel}`}
+          aria-label={lang === 'ar' ? `إعادة التمركز على ${cemeteryLabel}` : `Recentrer sur ${cemeteryLabel}`}
         >
           <Crosshair className="w-4 h-4" aria-hidden="true" />
         </button>
@@ -273,7 +308,9 @@ export function LocationPickerMap({
       >
         {outsideWarning
           ? t('outsideCemeteryBlocked')
-          : 'Cliquez dans le périmètre du cimetière (même hors carré) ou déplacez le croissant sur la tombe.'}
+          : lang === 'ar'
+            ? 'اضغط داخل محيط المقبرة أو حرّك الهلال لتحديد موقع القبر بدقة.'
+            : 'Cliquez dans le périmètre du cimetière (même hors carré) ou déplacez le croissant sur la tombe.'}
       </div>
     </div>
   );

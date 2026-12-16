@@ -9,9 +9,9 @@ import {
 } from 'lucide-react';
 import {
   ALLEE_OPTIONS,
-  CEMETERY_ZONES,
   REGION_BASE_OPTIONS,
 } from '../data/cemeteryZones.ts';
+import { getOranCemeteryById } from '../data/oranCemeteries.ts';
 import type { ConfirmationNotice, ContributionResultMode, Tombe } from '../types.ts';
 import {
   detectCemeteryLocation,
@@ -38,6 +38,8 @@ export interface DraftPin {
 }
 
 interface QuickContributePanelProps {
+  idPrefix?: string;
+  isPanelVisible?: boolean;
   spotlightCarre: string | null;
   draftPin: DraftPin | null;
   targetUnnamedTombe?: Tombe | null;
@@ -52,9 +54,12 @@ interface QuickContributePanelProps {
   onCreated: (tombe: Tombe) => void;
   onNotify?: (notice: Omit<ConfirmationNotice, 'id'>) => void;
   onAddAnotherInSameCarre: () => void;
+  selectedCemeteryId?: string;
 }
 
 export function QuickContributePanel({
+  idPrefix = 'quick',
+  isPanelVisible = true,
   spotlightCarre,
   draftPin,
   targetUnnamedTombe = null,
@@ -69,17 +74,31 @@ export function QuickContributePanel({
   onCreated,
   onNotify,
   onAddAnotherInSameCarre,
+  selectedCemeteryId = 'ain-el-beida',
 }: QuickContributePanelProps) {
   const { lang, t, formatZone } = useI18n();
+  const currentCemetery = useMemo(
+    () => getOranCemeteryById(selectedCemeteryId),
+    [selectedCemeteryId],
+  );
   const detected = useMemo(
-    () => (draftPin ? detectCemeteryLocation(draftPin.lat, draftPin.lng) : null),
-    [draftPin],
+    () =>
+      draftPin
+        ? detectCemeteryLocation(
+            draftPin.lat,
+            draftPin.lng,
+            currentCemetery.zones,
+            currentCemetery.perimeter,
+            currentCemetery.center,
+          )
+        : null,
+    [draftPin, currentCemetery],
   );
 
   const zoneInfo = useMemo(() => {
     const baseName = extractBaseCarreName(detected?.carre ?? spotlightCarre ?? '');
-    return CEMETERY_ZONES.find((z) => z.name === baseName);
-  }, [spotlightCarre, detected?.carre]);
+    return currentCemetery.zones.find((z) => z.name === baseName);
+  }, [spotlightCarre, detected?.carre, currentCemetery]);
 
   const [nonIdentifiee, setNonIdentifiee] = useState(false);
   const [identity, setIdentity] = useState<BilingualIdentityValues>(() =>
@@ -125,7 +144,9 @@ export function QuickContributePanel({
   const stepNumber = !draftPin && !spotlightCarre ? 1 : !draftPin ? 2 : 3;
 
   const gpsBlocksSubmit = Boolean(
-    (gpsSnapshot && (gpsSnapshot.isCalibrating || gpsSnapshot.accuracy !== null) && !gpsSnapshot.canSubmit) ||
+    (gpsSnapshot &&
+      (gpsSnapshot.isCalibrating || (draftPin?.accuracy !== null && gpsSnapshot.accuracy !== null)) &&
+      !gpsSnapshot.canSubmit) ||
       (!gpsSnapshot && draftPin && draftPin.accuracy !== null && draftPin.accuracy > 5),
   );
 
@@ -435,9 +456,10 @@ export function QuickContributePanel({
           </div>
         ) : (
           <div className="space-y-3.5">
-            {spotlightCarre && (
+            {spotlightCarre && isPanelVisible && (
               <GpsCalibrationPanel
                 compact
+                active={!submitting && !savedResult && isPanelVisible}
                 onPositionUpdate={({ latitude, longitude, accuracy }) => {
                   onUpdateDraftPin?.({ lat: latitude, lng: longitude, accuracy });
                 }}
@@ -581,7 +603,7 @@ export function QuickContributePanel({
                 <BilingualIdentityFields
                   key={formResetKey}
                   compact
-                  idPrefix="quick"
+                  idPrefix={idPrefix}
                   values={identity}
                   onChange={setIdentity}
                 />

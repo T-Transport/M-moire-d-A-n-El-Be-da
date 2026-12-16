@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { AdminAccount } from '../types.ts';
+import { buildSupabaseRestHeaders, getSupabaseRestConfig } from './supabaseConfig.ts';
 
 export const PRIMARY_OWNER_ADMIN_EMAIL = 'fellatarik@gmail.com';
 
@@ -31,31 +32,6 @@ let cachedAt = 0;
 function invalidateAdminCache() {
   cachedAllowedEmails = null;
   cachedAt = 0;
-}
-
-function getSupabaseConfig(): { url: string; secretKey: string } | null {
-  const url = (process.env.SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
-  const secretKey = (
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
-  if (!url || !secretKey || !url.startsWith('https://')) return null;
-  return { url, secretKey };
-}
-
-function buildHeaders(apiKey: string, extra?: Record<string, string>) {
-  const headers: Record<string, string> = {
-    apikey: apiKey,
-    'Content-Type': 'application/json',
-    ...extra,
-  };
-  if (apiKey.startsWith('eyJ')) {
-    headers['Authorization'] = `Bearer ${apiKey}`;
-  }
-  return headers;
 }
 
 export function normalizeAdminEmail(email: string): string {
@@ -90,12 +66,12 @@ async function writeLocalAdmins(records: StoredAdminRecord[]): Promise<void> {
 }
 
 async function readDynamicAdmins(): Promise<StoredAdminRecord[]> {
-  const cfg = getSupabaseConfig();
+  const cfg = getSupabaseRestConfig();
   if (cfg) {
     try {
-      const res = await fetch(`${cfg.url}/rest/v1/admin_users?select=*&order=date_ajout.asc`, {
+      const res = await fetch(`${cfg.url}/rest/v1/admin_accounts?select=*&order=date_ajout.asc`, {
         method: 'GET',
-        headers: buildHeaders(cfg.secretKey),
+        headers: buildSupabaseRestHeaders(cfg.secretKey),
       });
       if (res.ok) {
         const rows = (await res.json()) as SupabaseAdminRow[];
@@ -107,8 +83,10 @@ async function readDynamicAdmins(): Promise<StoredAdminRecord[]> {
           dateAjout: r.date_ajout ?? new Date().toISOString(),
         }));
       }
-    } catch {
-      // Fall back to local JSON store if admin_users table is not yet created in Supabase
+      const errText = await res.text().catch(() => '');
+      console.error(`Supabase admin_accounts GET failed (${res.status}):`, errText);
+    } catch (err) {
+      console.error('Supabase admin_accounts GET error:', err);
     }
   }
   return readLocalAdmins();
@@ -211,12 +189,12 @@ export async function addAdminAccount(input: {
   };
 
   let savedToSupabase = false;
-  const cfg = getSupabaseConfig();
+  const cfg = getSupabaseRestConfig();
   if (cfg) {
     try {
-      const res = await fetch(`${cfg.url}/rest/v1/admin_users`, {
+      const res = await fetch(`${cfg.url}/rest/v1/admin_accounts`, {
         method: 'POST',
-        headers: buildHeaders(cfg.secretKey, { Prefer: 'return=representation' }),
+        headers: buildSupabaseRestHeaders(cfg.secretKey, { Prefer: 'return=representation' }),
         body: JSON.stringify({
           id: record.id,
           email: record.email,
@@ -227,9 +205,12 @@ export async function addAdminAccount(input: {
       });
       if (res.ok) {
         savedToSupabase = true;
+      } else {
+        const errText = await res.text().catch(() => '');
+        console.error(`Supabase admin_accounts POST failed (${res.status}):`, errText);
       }
-    } catch {
-      // Fall back to local JSON store
+    } catch (err) {
+      console.error('Supabase admin_accounts POST error:', err);
     }
   }
 
@@ -280,21 +261,24 @@ export async function removeAdminAccount(
   }
 
   let deletedFromSupabase = false;
-  const cfg = getSupabaseConfig();
+  const cfg = getSupabaseRestConfig();
   if (cfg) {
     try {
       const res = await fetch(
-        `${cfg.url}/rest/v1/admin_users?id=eq.${encodeURIComponent(match.id)}`,
+        `${cfg.url}/rest/v1/admin_accounts?id=eq.${encodeURIComponent(match.id)}`,
         {
           method: 'DELETE',
-          headers: buildHeaders(cfg.secretKey),
+          headers: buildSupabaseRestHeaders(cfg.secretKey),
         },
       );
       if (res.ok) {
         deletedFromSupabase = true;
+      } else {
+        const errText = await res.text().catch(() => '');
+        console.error(`Supabase admin_accounts DELETE failed (${res.status}):`, errText);
       }
-    } catch {
-      // Fall back to local JSON store
+    } catch (err) {
+      console.error('Supabase admin_accounts DELETE error:', err);
     }
   }
 

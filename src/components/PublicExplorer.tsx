@@ -5,17 +5,23 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
+  Folder,
   HelpCircle,
   List,
   LocateFixed,
   Lock,
   Map as MapIcon,
   MapPin,
+  Play,
   Plus,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
   CemeteryAlley,
@@ -26,7 +32,8 @@ import type {
   SearchTombesParams,
   Tombe,
 } from '../types.ts';
-import { CARRE_OPTIONS, CEMETERY_DEFAULT_ZOOM, REGION_BASE_OPTIONS } from '../data/cemeteryZones.ts';
+import { CEMETERY_DEFAULT_ZOOM, REGION_BASE_OPTIONS } from '../data/cemeteryZones.ts';
+import { getOranCemeteryById } from '../data/oranCemeteries.ts';
 import {
   detectCemeteryLocation,
   extractBaseCarreName,
@@ -36,9 +43,14 @@ import {
 } from '../lib/geo.ts';
 import {
   MAX_SAVED_PROCHES,
+  exportFavoritesJson,
+  importFavoritesJson,
   readSavedProches,
   removeProche,
   saveProche,
+  syncSavedProcheIfPresent,
+  updateProcheGroup,
+  type SavedProcheItem,
 } from '../lib/favorites.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { getBilingualDisplayParts } from '../lib/phonetic.ts';
@@ -47,6 +59,7 @@ import { CemeteryMap } from './CemeteryMap.tsx';
 import { DeceasedDetailCard } from './DeceasedDetailCard.tsx';
 import { OfflineMapExportModal } from './OfflineMapExportModal.tsx';
 import { QuickContributePanel, type DraftPin } from './QuickContributePanel.tsx';
+import { VideoGuidesModal } from './VideoGuidesModal.tsx';
 
 interface PublicExplorerProps {
   tombes: Tombe[];
@@ -66,6 +79,9 @@ interface PublicExplorerProps {
   onReportIssue?: (tombe: Tombe) => void;
   onOpenAbout?: () => void;
   initialSelectedId?: string | null;
+  selectedCemeteryId?: string;
+  onSelectCemeteryId?: (cemeteryId: string) => void;
+  visibleCemeteryIds?: string[];
 }
 
 export function PublicExplorer({
@@ -86,8 +102,23 @@ export function PublicExplorer({
   onReportIssue,
   onOpenAbout,
   initialSelectedId,
+  selectedCemeteryId = 'ain-el-beida',
+  onSelectCemeteryId,
+  visibleCemeteryIds,
 }: PublicExplorerProps) {
   const { lang, dir, t, formatZone } = useI18n();
+  const currentCemetery = useMemo(
+    () => getOranCemeteryById(selectedCemeteryId),
+    [selectedCemeteryId],
+  );
+  const activeLandmarks =
+    selectedCemeteryId === 'ain-el-beida'
+      ? (landmarks && landmarks.length > 0 ? landmarks : currentCemetery.landmarks)
+      : currentCemetery.landmarks;
+  const activeAlleys =
+    selectedCemeteryId === 'ain-el-beida'
+      ? (alleys && alleys.length > 0 ? alleys : currentCemetery.alleys)
+      : currentCemetery.alleys;
 
   // Privacy-first search form state (requires at least surname >= 2 chars)
   const [nomInput, setNomInput] = useState('');
@@ -95,12 +126,108 @@ export function PublicExplorer({
   const [carreFilter, setCarreFilter] = useState('all');
   const [regionFilter, setRegionFilter] = useState('all');
   const [yearInput, setYearInput] = useState('');
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportTargetTombe, setExportTargetTombe] = useState<Tombe | null>(null);
 
-  // Private device-only favorites (« Mes proches sauvegardés », up to 10, works 100% offline)
-  const [savedProches, setSavedProches] = useState<Tombe[]>(() => readSavedProches());
+  // Private device-only favorites (up to 50, custom groups, offline first)
+  const [savedProches, setSavedProches] = useState<SavedProcheItem[]>(() => readSavedProches());
+  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [favoriteGroupFilter, setFavoriteGroupFilter] = useState<string>('all');
+  const [favoriteSearchQuery, setFavoriteSearchQuery] = useState<string>('');
+  const [syncingFavorites, setSyncingFavorites] = useState<boolean>(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const [videoInitialTab, setVideoInitialTab] = useState<'contribute' | 'search'>('contribute');
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  const handleSyncFavorites = useCallback(async () => {
+    if (!navigator.onLine) {
+      onNotify({ kind: 'pending', title: t('onlineStatusOffline'), message: 'Connexion internet requise pour synchroniser.' });
+      return;
+    }
+    setSyncingFavorites(true);
+    try {
+      const current = readSavedProches();
+      let syncedCount = 0;
+      for (const fav of current) {
+        const res = await fetch(`/api/tombes?id=${encodeURIComponent(fav.id)}`);
+        if (res.ok) {
+          const data = await res.json();
+          const found = data?.tombes?.find((t: Tombe) => t.id === fav.id);
+          if (found) {
+            const next = syncSavedProcheIfPresent(found);
+            setSavedProches(next);
+            syncedCount++;
+          }
+        }
+      }
+      onNotify({
+        kind: 'success',
+        title: t('realtimeSyncTitle'),
+        message: `${syncedCount} favoris synchronisés avec la base de données.`,
+      });
+    } catch {
+      onNotify({ kind: 'pending', title: 'Erreur', message: 'Impossible de joindre le serveur.' });
+    } finally {
+      setSyncingFavorites(false);
+    }
+  }, [onNotify, t]);
+
+  const handleExportFavorites = useCallback(() => {
+    exportFavoritesJson();
+    onNotify({ kind: 'success', title: 'Sauvegarde téléchargée', message: 'Fichier JSON exporté avec succès.' });
+  }, [onNotify]);
+
+  const handleImportFavorites = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const content = evt.target?.result as string;
+      if (!content) return;
+      const res = importFavoritesJson(content);
+      if (res.success) {
+        setSavedProches(readSavedProches());
+        onNotify({ kind: 'success', title: 'Restauré avec succès', message: `${res.count} favoris restaurés.` });
+      } else {
+        onNotify({ kind: 'pending', title: 'Erreur', message: res.error || 'Fichier invalide.' });
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  }, [onNotify]);
+
+  const handleGroupChange = useCallback((id: string, group: string) => {
+    const next = updateProcheGroup(id, group);
+    setSavedProches(next);
+  }, []);
+
+  const filteredSavedProches = useMemo(() => {
+    return savedProches.filter((item) => {
+      if (favoriteGroupFilter !== 'all' && (item.groupe || 'Famille') !== favoriteGroupFilter) {
+        return false;
+      }
+      if (favoriteSearchQuery.trim()) {
+        const q = favoriteSearchQuery.trim().toLowerCase();
+        const parts = getBilingualDisplayParts(item);
+        const fullName = `${parts.primaryLine.prenom} ${parts.primaryLine.nom} ${parts.secondaryLine?.prenom ?? ''} ${parts.secondaryLine?.nom ?? ''} ${item.carre}`.toLowerCase();
+        if (!fullName.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [savedProches, favoriteGroupFilter, favoriteSearchQuery]);
 
   // Map focus zone (independent of search form so clicking a matching zone zooms right to it)
   const [focusedCarre, setFocusedCarre] = useState('all');
@@ -123,6 +250,20 @@ export function PublicExplorer({
   const [guidanceError, setGuidanceError] = useState<string | null>(null);
   const [locatingUser, setLocatingUser] = useState(false);
   const watchIdRef = useRef<number | null>(null);
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     if (initialSelectedId) {
@@ -132,10 +273,16 @@ export function PublicExplorer({
   }, [initialSelectedId]);
 
   useEffect(() => {
-    return () => {
+    const handlePageHide = () => {
       if (watchIdRef.current !== null && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
       }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      handlePageHide();
     };
   }, []);
 
@@ -221,6 +368,15 @@ export function PublicExplorer({
     [tombes, savedProches, selectedTombeId],
   );
 
+  useEffect(() => {
+    if (!guidanceActive || !selectedTombe || contributeMode) {
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+    }
+  }, [guidanceActive, selectedTombe, contributeMode]);
+
   const mapTombes = useMemo(() => {
     if (selectedTombe && !tombes.some((item) => item.id === selectedTombe.id)) {
       return [selectedTombe, ...tombes];
@@ -295,6 +451,14 @@ export function PublicExplorer({
           latitude: pos.coords.latitude,
           longitude: pos.coords.longitude,
           accuracy: pos.coords.accuracy,
+          heading:
+            typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)
+              ? pos.coords.heading
+              : null,
+          speed:
+            typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed)
+              ? pos.coords.speed
+              : null,
           timestamp: pos.timestamp,
         });
         setGuidanceError(null);
@@ -339,10 +503,24 @@ export function PublicExplorer({
           latitude: pos.coords.latitude,
           longitude: pos.coords.longitude,
           accuracy: pos.coords.accuracy,
+          heading:
+            typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)
+              ? pos.coords.heading
+              : null,
+          speed:
+            typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed)
+              ? pos.coords.speed
+              : null,
           timestamp: pos.timestamp,
         };
         setUserPosition(nextPos);
-        const detected = detectCemeteryLocation(nextPos.latitude, nextPos.longitude);
+        const detected = detectCemeteryLocation(
+          nextPos.latitude,
+          nextPos.longitude,
+          currentCemetery.zones,
+          currentCemetery.perimeter,
+          currentCemetery.center,
+        );
         if (detected.insideCemetery) {
           setFocusedCarre(detected.carre);
         }
@@ -363,7 +541,7 @@ export function PublicExplorer({
       },
       { enableHighAccuracy: true, timeout: 12000 },
     );
-  }, [lang]);
+  }, [lang, currentCemetery]);
 
   // Direct-on-map contribution handlers
   const handleStartContributeMode = useCallback(
@@ -398,7 +576,13 @@ export function PublicExplorer({
 
   const handlePlaceDraftPin = useCallback(
     (lat: number, lng: number) => {
-      const detected = detectCemeteryLocation(lat, lng);
+      const detected = detectCemeteryLocation(
+        lat,
+        lng,
+        currentCemetery.zones,
+        currentCemetery.perimeter,
+        currentCemetery.center,
+      );
       if (!detected.insideCemetery) {
         setGuidanceError(t('outsideCemeteryBlocked'));
         return;
@@ -409,7 +593,7 @@ export function PublicExplorer({
       setSpotlightCarre(detected.carre);
       setMobileDraftFormOpen(true);
     },
-    [t],
+    [t, currentCemetery],
   );
 
   const handleSelectCrescentSlot = useCallback(
@@ -456,7 +640,13 @@ export function PublicExplorer({
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
         const accuracy = Math.round(pos.coords.accuracy);
-        const detected = detectCemeteryLocation(lat, lng);
+        const detected = detectCemeteryLocation(
+          lat,
+          lng,
+          currentCemetery.zones,
+          currentCemetery.perimeter,
+          currentCemetery.center,
+        );
         if (!detected.insideCemetery) {
           setLocatingUser(false);
           setGuidanceError(t('outsideCemeteryBlocked'));
@@ -481,11 +671,17 @@ export function PublicExplorer({
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
     );
-  }, [lang, t]);
+  }, [lang, t, currentCemetery]);
 
   const handleUpdateDraftPin = useCallback(
     (pin: DraftPin) => {
-      const detected = detectCemeteryLocation(pin.lat, pin.lng);
+      const detected = detectCemeteryLocation(
+        pin.lat,
+        pin.lng,
+        currentCemetery.zones,
+        currentCemetery.perimeter,
+        currentCemetery.center,
+      );
       if (!detected.insideCemetery) {
         setGuidanceError(t('outsideCemeteryBlocked'));
         return;
@@ -494,12 +690,21 @@ export function PublicExplorer({
       setDraftPin(pin);
       setSpotlightCarre(detected.carre);
     },
-    [t],
+    [t, currentCemetery],
   );
 
   const userDetectedZone = useMemo(
-    () => (userPosition ? detectCemeteryLocation(userPosition.latitude, userPosition.longitude) : null),
-    [userPosition],
+    () =>
+      userPosition
+        ? detectCemeteryLocation(
+            userPosition.latitude,
+            userPosition.longitude,
+            currentCemetery.zones,
+            currentCemetery.perimeter,
+            currentCemetery.center,
+          )
+        : null,
+    [userPosition, currentCemetery],
   );
 
   const handleSelectTombe = useCallback((tombe: Tombe) => {
@@ -526,6 +731,39 @@ export function PublicExplorer({
     hasSearched;
 
   const ChevronIcon = dir === 'rtl' ? ChevronLeft : ChevronRight;
+
+  if (visibleCemeteryIds && visibleCemeteryIds.length === 0) {
+    return (
+      <main className="max-w-3xl mx-auto w-full flex-1 flex items-center justify-center px-4 py-12">
+        <div className="w-full bg-white border border-[#E4E2DC] rounded-3xl p-6 sm:p-10 text-center space-y-4 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-[#FEF3C7] text-[#92400E] flex items-center justify-center mx-auto">
+            <MapPin className="w-6 h-6" aria-hidden="true" />
+          </div>
+          <h1 className="font-display text-xl sm:text-2xl font-semibold text-[#18181B]">
+            {lang === 'ar'
+              ? 'لا توجد مقبرة منشورة حاليًا'
+              : 'Aucun cimetière actuellement affiché'}
+          </h1>
+          <p className="text-sm text-[#52525B] leading-relaxed max-w-xl mx-auto">
+            {lang === 'ar'
+              ? 'قام المشرف بإخفاء المقابر مؤقتًا. يتعذر البحث أو استكشاف الخريطة أو إضافة القبور حتى تتم إعادة تفعيل مقبرة واحدة على الأقل.'
+              : 'Les cimetières ont été temporairement masqués par l’administrateur. La consultation de la carte, la recherche et la contribution sont suspendues jusqu’à ce qu’un cimetière soit réactivé.'}
+          </p>
+          {onOpenAbout && (
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={onOpenAbout}
+                className="inline-flex items-center justify-center px-5 py-2.5 bg-[#14532D] hover:bg-[#166534] text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+              >
+                {lang === 'ar' ? 'حول المشروع والتواصل' : 'À propos & Contact'}
+              </button>
+            </div>
+          )}
+        </div>
+      </main>
+    );
+  }
 
   return (
     <div className="max-w-[1600px] mx-auto w-full flex-1 flex flex-col">
@@ -571,6 +809,8 @@ export function PublicExplorer({
           {contributeMode ? (
             <div className="flex-1 overflow-y-auto p-4 pb-24 lg:pb-6">
               <QuickContributePanel
+                idPrefix="quick-desktop"
+                isPanelVisible={isDesktop}
                 spotlightCarre={spotlightCarre}
                 draftPin={draftPin}
                 targetUnnamedTombe={targetUnnamedTombe}
@@ -591,6 +831,7 @@ export function PublicExplorer({
                   setFocusedCarre(created.carre);
                 }}
                 onNotify={onNotify}
+                selectedCemeteryId={selectedCemeteryId}
                 onAddAnotherInSameCarre={() => {
                   setDraftPin(null);
                   setTargetUnnamedTombe(null);
@@ -605,9 +846,11 @@ export function PublicExplorer({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h1 className="font-display text-xl font-semibold text-[#18181B]">
-                      {t('cemeteryTitle')}
+                      {lang === 'ar' ? currentCemetery.nomAr : currentCemetery.nomFr}
                     </h1>
-                    <p className="text-xs text-[#52525B] mt-0.5">{t('cemeterySubtitle')}</p>
+                    <p className="text-xs text-[#52525B] mt-0.5">
+                      {lang === 'ar' ? currentCemetery.descriptionAr : currentCemetery.descriptionFr}
+                    </p>
                   </div>
                   <button
                     type="button"
@@ -665,47 +908,107 @@ export function PublicExplorer({
                     </div>
                   </div>
 
-                  {/* Optional refinement filters */}
-                  <div className="grid grid-cols-3 gap-2">
-                    <select
-                      value={carreFilter}
-                      onChange={(e) => setCarreFilter(e.target.value)}
-                      aria-label={t('allCarres')}
-                      className="min-h-[38px] px-2 py-1.5 bg-white border border-[#D4D0C5] rounded-lg text-xs font-medium text-[#18181B] focus:outline-none focus:border-[#14532D]"
-                    >
-                      <option value="all">{t('allCarres')}</option>
-                      {CARRE_OPTIONS.map((c) => (
-                        <option key={c} value={c}>
-                          {formatZone(c)}
-                        </option>
-                      ))}
-                    </select>
+                  {/* Optional refinement filters (collapsible on mobile, ±2 yrs & Carré 1..103) */}
+                  {(() => {
+                    const activeRefineCount =
+                      (carreFilter !== 'all' ? 1 : 0) +
+                      (regionFilter !== 'all' ? 1 : 0) +
+                      (/^\d{4}$/.test(yearInput.trim()) ? 1 : 0);
+                    return (
+                      <div className="space-y-2">
+                        <div className="sm:hidden flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setFiltersExpanded((prev) => !prev)}
+                            aria-expanded={filtersExpanded}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                              filtersExpanded || activeRefineCount > 0
+                                ? 'bg-[#14532D]/10 border-[#14532D]/35 text-[#14532D]'
+                                : 'bg-[#F7F6F2] border-[#D4D0C5] text-[#27272A]'
+                            }`}
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{t('refineFiltersBtn')}</span>
+                            {activeRefineCount > 0 && (
+                              <span className="px-1.5 py-0.2 bg-[#14532D] text-white rounded text-[10px] tabular-nums">
+                                {activeRefineCount}
+                              </span>
+                            )}
+                          </button>
+                          <span className="text-[11px] text-[#71717A]">
+                            {t('approxDeathYearLabel')} · {t('carreNumberLabel')}
+                          </span>
+                        </div>
 
-                    <select
-                      value={regionFilter}
-                      onChange={(e) => setRegionFilter(e.target.value)}
-                      aria-label={t('allSectors')}
-                      className="min-h-[38px] px-2 py-1.5 bg-white border border-[#D4D0C5] rounded-lg text-xs font-medium text-[#18181B] focus:outline-none focus:border-[#14532D]"
-                    >
-                      <option value="all">{t('allSectors')}</option>
-                      {REGION_BASE_OPTIONS.map((r) => (
-                        <option key={r} value={r}>
-                          {formatZone(r)}
-                        </option>
-                      ))}
-                    </select>
+                        <div
+                          className={`${
+                            filtersExpanded ? 'grid' : 'hidden sm:grid'
+                          } grid-cols-1 sm:grid-cols-3 gap-2`}
+                        >
+                          <div>
+                            <label htmlFor="search-carre" className="sr-only">
+                              {t('carreNumberLabel')}
+                            </label>
+                            <select
+                              id="search-carre"
+                              value={carreFilter}
+                              onChange={(e) => setCarreFilter(e.target.value)}
+                              aria-label={t('carreNumberLabel')}
+                              title={t('carreNumberLabel')}
+                              className="w-full min-h-[38px] px-2 py-1.5 bg-white border border-[#D4D0C5] rounded-lg text-xs font-medium text-[#18181B] focus:outline-none focus:border-[#14532D]"
+                            >
+                              <option value="all">
+                                {t('allCarres')} ({currentCemetery.zones.length})
+                              </option>
+                              {currentCemetery.zones.map((z) => (
+                                <option key={z.id} value={z.name}>
+                                  {formatZone(z.name)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={4}
-                      value={yearInput}
-                      onChange={(e) => setYearInput(e.target.value.replace(/[^\d]/g, ''))}
-                      placeholder={lang === 'ar' ? 'سنة الوفاة' : 'Année (opt.)'}
-                      aria-label={t('allYears')}
-                      className="min-h-[38px] px-2.5 py-1.5 bg-white border border-[#D4D0C5] rounded-lg text-xs font-medium text-[#18181B] tabular-nums placeholder:text-[#71717A] focus:outline-none focus:border-[#14532D]"
-                    />
-                  </div>
+                          <div>
+                            <label htmlFor="search-region" className="sr-only">
+                              {t('allSectors')}
+                            </label>
+                            <select
+                              id="search-region"
+                              value={regionFilter}
+                              onChange={(e) => setRegionFilter(e.target.value)}
+                              aria-label={t('allSectors')}
+                              className="w-full min-h-[38px] px-2 py-1.5 bg-white border border-[#D4D0C5] rounded-lg text-xs font-medium text-[#18181B] focus:outline-none focus:border-[#14532D]"
+                            >
+                              <option value="all">{t('allSectors')}</option>
+                              {REGION_BASE_OPTIONS.map((r) => (
+                                <option key={r} value={r}>
+                                  {formatZone(r)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label htmlFor="search-death-year" className="sr-only">
+                              {t('approxDeathYearLabel')}
+                            </label>
+                            <input
+                              id="search-death-year"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={4}
+                              value={yearInput}
+                              onChange={(e) => setYearInput(e.target.value.replace(/[^\d]/g, ''))}
+                              placeholder={t('approxDeathYearPlaceholder')}
+                              aria-label={t('approxDeathYearLabel')}
+                              title={t('approxDeathYearLabel')}
+                              className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-[#D4D0C5] rounded-lg text-xs font-medium text-[#18181B] tabular-nums placeholder:text-[#71717A] focus:outline-none focus:border-[#14532D]"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <p className="text-[11px] text-[#52525B] leading-snug">{t('phoneticHint')}</p>
 
@@ -804,9 +1107,11 @@ export function PublicExplorer({
                 {selectedTombe && (
                   <div className="hidden lg:block">
                     <DeceasedDetailCard
+                      idPrefix="detail-desktop"
+                      isPanelVisible={isDesktop}
                       tombe={selectedTombe}
-                      landmarks={landmarks}
-                      alleys={alleys}
+                      landmarks={activeLandmarks}
+                      alleys={activeAlleys}
                       guidanceActive={guidanceActive}
                       onStartGuidance={startGuidance}
                       onStopGuidance={stopGuidance}
@@ -827,100 +1132,236 @@ export function PublicExplorer({
                   </div>
                 )}
 
-                {/* « Mes proches sauvegardés » (Private device-only favorites, up to 10, works 100% offline) */}
-                {savedProches.length > 0 && (
-                  <section
-                    aria-label={t('savedProchesTitle')}
-                    className="p-3.5 bg-white border border-[#14532D]/25 rounded-2xl space-y-2.5"
+                {/* Video Guides Quick Banner Cards */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVideoInitialTab('contribute');
+                      setVideoModalOpen(true);
+                    }}
+                    className="p-3 bg-gradient-to-br from-[#14532D]/10 to-[#14532D]/5 hover:from-[#14532D]/15 hover:to-[#14532D]/10 border border-[#14532D]/30 rounded-2xl text-start cursor-pointer transition-all space-y-1 shadow-sm"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <Bookmark className="w-3.5 h-3.5 text-[#14532D] fill-current shrink-0" aria-hidden="true" />
-                        <h2 className="text-xs font-semibold text-[#18181B] truncate">
-                          {t('savedProchesTitle')}
-                        </h2>
-                      </div>
-                      <span className="text-[11px] font-semibold text-[#14532D] tabular-nums shrink-0">
-                        {savedProches.length}/{MAX_SAVED_PROCHES}
-                      </span>
+                    <div className="w-7 h-7 rounded-lg bg-[#14532D] text-white flex items-center justify-center">
+                      <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
                     </div>
-                    <p className="text-[11px] text-[#52525B]">{t('savedProchesHint')}</p>
-                    <ul className="divide-y divide-[#EFECE6] border border-[#EFECE6] rounded-xl overflow-hidden">
-                      {savedProches.map((fav) => {
-                        const isSelected = selectedTombe?.id === fav.id;
-                        const favParts = getBilingualDisplayParts(fav);
-                        return (
-                          <li
-                            key={fav.id}
-                            className={`flex items-center justify-between gap-2 ${
-                              isSelected ? 'bg-[#14532D]/[0.07]' : 'bg-[#F7F6F2]/50 hover:bg-[#F7F6F2]'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleSelectTombe(fav)}
-                              className="flex-1 min-w-0 text-start px-3 py-2 cursor-pointer space-y-0.5"
-                            >
-                              {fav.statut === 'non_identifiee' ? (
-                                <p className="text-xs font-semibold text-[#18181B] truncate">
-                                  {t('unnamedTombTitle')}
-                                </p>
-                              ) : (
-                                <>
-                                  <p
-                                    dir={favParts.primaryLine.dir}
-                                    lang={favParts.primaryLine.lang}
-                                    className="text-xs font-semibold text-[#18181B] truncate"
-                                  >
-                                    {favParts.primaryLine.prenom} {favParts.primaryLine.nom}
-                                    {favParts.primaryLine.nomConjoint && (
-                                      <span className="font-normal text-[#52525B]">
-                                        {' '}
-                                        ({favParts.primaryLine.lang === 'ar' ? 'زوجة' : 'épouse'}{' '}
-                                        <strong className="font-semibold text-[#18181B]">
-                                          {favParts.primaryLine.nomConjoint}
-                                        </strong>
-                                        )
-                                      </span>
-                                    )}
-                                  </p>
-                                  {favParts.secondaryLine && (
-                                    <p
-                                      dir={favParts.secondaryLine.dir}
-                                      lang={favParts.secondaryLine.lang}
-                                      className="text-[11px] font-medium text-[#52525B] truncate"
-                                    >
-                                      {favParts.secondaryLine.prenom} {favParts.secondaryLine.nom}
-                                      {favParts.secondaryLine.nomConjoint && (
-                                        <span className="font-normal">
-                                          {' '}
-                                          ({favParts.secondaryLine.lang === 'ar' ? 'زوجة' : 'épouse'}{' '}
-                                          {favParts.secondaryLine.nomConjoint})
-                                        </span>
-                                      )}
-                                    </p>
-                                  )}
-                                </>
-                              )}
-                              <p className="text-[11px] text-[#52525B] truncate">
-                                {formatZone(fav.carre)} · {formatZone(fav.regionCarre)}
-                              </p>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveFavorite(fav.id)}
-                              className="p-2 text-[#71717A] hover:text-[#991B1B] cursor-pointer shrink-0"
-                              aria-label={t('close')}
-                              title={t('close')}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
+                    <p className="text-xs font-bold text-[#14532D]">{t('videoGuideContributeTitle')}</p>
+                    <p className="text-[10px] text-[#52525B]">{lang === 'ar' ? 'شاهد فيديو الإرشاد' : 'Guide vidéo · 45s'}</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVideoInitialTab('search');
+                      setVideoModalOpen(true);
+                    }}
+                    className="p-3 bg-gradient-to-br from-blue-600/10 to-blue-600/5 hover:from-blue-600/15 hover:to-blue-600/10 border border-blue-600/30 rounded-2xl text-start cursor-pointer transition-all space-y-1 shadow-sm"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center">
+                      <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                    </div>
+                    <p className="text-xs font-bold text-blue-900">{t('videoGuideSearchFavoritesTitle')}</p>
+                    <p className="text-[10px] text-[#52525B]">{lang === 'ar' ? 'شاهد فيديو البحث' : 'Guide vidéo · 45s'}</p>
+                  </button>
+                </div>
+
+                {/* « Mes favoris (Hors ligne) » (Up to 50, groups, sync, offline map preloading, export/import) */}
+                <section
+                  aria-label={t('savedProchesTitle')}
+                  className="p-3.5 bg-white border border-[#14532D]/25 rounded-2xl space-y-3 shadow-sm"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Bookmark className="w-4 h-4 text-[#14532D] fill-current shrink-0" aria-hidden="true" />
+                      <h2 className="text-xs font-bold text-[#18181B] truncate">
+                        {t('savedProchesTitle')}
+                      </h2>
+                    </div>
+                    <span className="text-xs font-bold text-[#14532D] tabular-nums shrink-0 bg-[#14532D]/10 px-2 py-0.5 rounded-full">
+                      {savedProches.length} / {MAX_SAVED_PROCHES}
+                    </span>
+                  </div>
+
+                  {/* Online / Offline status badge & Sync */}
+                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#F4F3EE] rounded-xl text-xs font-medium">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-600 animate-pulse' : 'bg-amber-600'}`} />
+                      <span className={isOnline ? 'text-emerald-800 font-semibold' : 'text-amber-800 font-semibold'}>
+                        {isOnline ? t('onlineStatusLive') : t('onlineStatusOffline')}
+                      </span>
+                    </span>
+                    {isOnline && (
+                      <button
+                        type="button"
+                        onClick={handleSyncFavorites}
+                        disabled={syncingFavorites}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#14532D] hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${syncingFavorites ? 'animate-spin' : ''}`} aria-hidden="true" />
+                        <span>{t('syncFavoritesBtn')}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] text-[#52525B] leading-relaxed">{t('savedProchesHint')}</p>
+
+                  {savedProches.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      {/* Search & Group filters */}
+                      <div className="space-y-1.5">
+                        <div className="relative">
+                          <Search className="absolute start-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#71717A]" aria-hidden="true" />
+                          <input
+                            type="text"
+                            value={favoriteSearchQuery}
+                            onChange={(e) => setFavoriteSearchQuery(e.target.value)}
+                            placeholder={lang === 'ar' ? 'بحث في المفضلة...' : 'Filtrer les favoris...'}
+                            className="w-full pl-8 pr-3 py-1.5 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-xs text-[#18181B] placeholder-[#71717A] focus:outline-none focus:border-[#14532D]"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1 overflow-x-auto pb-1 scrollbar-none">
+                          {['all', 'Famille', 'Proches', 'Visite du vendredi'].map((grp) => {
+                            const label =
+                              grp === 'all'
+                                ? t('allGroups')
+                                : grp === 'Famille'
+                                  ? t('groupFamille')
+                                  : grp === 'Proches'
+                                    ? t('groupProches')
+                                    : t('groupFriday');
+                            const active = favoriteGroupFilter === grp;
+                            return (
+                              <button
+                                key={grp}
+                                type="button"
+                                onClick={() => setFavoriteGroupFilter(grp)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-[#14532D] text-white'
+                                    : 'bg-[#F4F3EE] text-[#52525B] hover:bg-[#E4E2DC]'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Favorites List */}
+                      <ul className="divide-y divide-[#EFECE6] border border-[#E4E2DC] rounded-xl overflow-hidden max-h-[280px] overflow-y-auto">
+                        {filteredSavedProches.length === 0 ? (
+                          <li className="p-4 text-center text-xs text-[#71717A]">
+                            {lang === 'ar' ? 'لا توجد نتائج مطابقة لهذه المجموعة.' : 'Aucun favori ne correspond à ce filtre.'}
                           </li>
-                        );
-                      })}
-                    </ul>
-                  </section>
-                )}
+                        ) : (
+                          filteredSavedProches.map((fav) => {
+                            const isSelected = selectedTombe?.id === fav.id;
+                            const favParts = getBilingualDisplayParts(fav);
+                            const currentGroup = fav.groupe || 'Famille';
+                            return (
+                              <li
+                                key={fav.id}
+                                className={`p-2.5 space-y-1.5 ${
+                                  isSelected ? 'bg-[#14532D]/[0.08]' : 'bg-[#F7F6F2]/60 hover:bg-[#F7F6F2]'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectTombe(fav)}
+                                    className="flex-1 min-w-0 text-start cursor-pointer space-y-0.5"
+                                  >
+                                    <p
+                                      dir={favParts.primaryLine.dir}
+                                      lang={favParts.primaryLine.lang}
+                                      className="text-xs font-bold text-[#18181B] truncate"
+                                    >
+                                      {favParts.primaryLine.prenom} {favParts.primaryLine.nom}
+                                    </p>
+                                    {favParts.secondaryLine && (
+                                      <p
+                                        dir={favParts.secondaryLine.dir}
+                                        lang={favParts.secondaryLine.lang}
+                                        className="text-[11px] text-[#52525B] truncate"
+                                      >
+                                        {favParts.secondaryLine.prenom} {favParts.secondaryLine.nom}
+                                      </p>
+                                    )}
+                                    <p className="text-[11px] text-[#14532D] font-medium truncate">
+                                      {formatZone(fav.carre)} · {formatZone(fav.regionCarre)}
+                                    </p>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveFavorite(fav.id)}
+                                    className="p-1.5 text-[#71717A] hover:text-[#991B1B] cursor-pointer shrink-0"
+                                    aria-label={t('close')}
+                                    title={t('close')}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </button>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#E4E2DC]/60">
+                                  <div className="flex items-center gap-1">
+                                    <Folder className="w-3 h-3 text-[#14532D]" aria-hidden="true" />
+                                    <select
+                                      value={currentGroup}
+                                      onChange={(e) => handleGroupChange(fav.id, e.target.value)}
+                                      className="text-[10px] font-semibold bg-white border border-[#D4D0C5] rounded-md px-1.5 py-0.5 text-[#18181B] cursor-pointer focus:outline-none"
+                                    >
+                                      <option value="Famille">{t('groupFamille')}</option>
+                                      <option value="Proches">{t('groupProches')}</option>
+                                      <option value="Visite du vendredi">{t('groupFriday')}</option>
+                                    </select>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectTombe(fav)}
+                                    className="text-[11px] font-semibold text-[#14532D] hover:underline cursor-pointer"
+                                  >
+                                    {lang === 'ar' ? 'عرض على الخريطة' : 'Voir sur la carte'}
+                                  </button>
+                                </div>
+                              </li>
+                            );
+                          })
+                        )}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Export & Import Backup Actions */}
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#E4E2DC]">
+                    <button
+                      type="button"
+                      onClick={handleExportFavorites}
+                      className="min-h-[36px] px-2 py-1.5 bg-[#F4F3EE] hover:bg-[#E4E2DC] text-[#18181B] text-[11px] font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer truncate"
+                    >
+                      <Download className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t('exportFavoritesBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="min-h-[36px] px-2 py-1.5 bg-[#F4F3EE] hover:bg-[#E4E2DC] text-[#18181B] text-[11px] font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer truncate"
+                    >
+                      <Upload className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t('importFavoritesBtn')}</span>
+                    </button>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".json"
+                      onChange={handleImportFavorites}
+                      className="hidden"
+                    />
+                  </div>
+                </section>
 
                 {!hasSearched ? (
                   <div className="p-5 bg-white border border-[#E4E2DC] rounded-2xl space-y-3">
@@ -1221,8 +1662,8 @@ export function PublicExplorer({
         >
           <CemeteryMap
             tombes={mapTombes}
-            landmarks={landmarks}
-            alleys={alleys}
+            landmarks={activeLandmarks}
+            alleys={activeAlleys}
             unnamedInSpotlight={unnamedInSpotlight}
             matchingZones={matchingZones}
             selectedTombe={selectedTombe}
@@ -1238,6 +1679,17 @@ export function PublicExplorer({
             activeCarreFilter={focusedCarre}
             onZoneClick={handleZoneClickOnMap}
             onClearCarreFilter={() => setFocusedCarre('all')}
+            selectedCemeteryId={selectedCemeteryId}
+            visibleCemeteryIds={visibleCemeteryIds}
+            onSelectCemeteryId={(cemId) => {
+              setFocusedCarre('all');
+              setCarreFilter('all');
+              setSpotlightCarre(null);
+              setDraftPin(null);
+              setTargetUnnamedTombe(null);
+              setSelectedTombeId(null);
+              onSelectCemeteryId?.(cemId);
+            }}
             contributeMode={contributeMode}
             spotlightCarre={spotlightCarre}
             draftPin={draftPin}
@@ -1260,6 +1712,8 @@ export function PublicExplorer({
           {contributeMode && draftPin && mobileDraftFormOpen && (
             <div className="lg:hidden fixed bottom-16 left-3 right-3 z-[450] max-h-[68vh] overflow-y-auto shadow-2xl rounded-2xl">
               <QuickContributePanel
+                idPrefix="quick-mobile"
+                isPanelVisible={!isDesktop}
                 spotlightCarre={spotlightCarre}
                 draftPin={draftPin}
                 targetUnnamedTombe={targetUnnamedTombe}
@@ -1282,6 +1736,7 @@ export function PublicExplorer({
                   setFocusedCarre(created.carre);
                 }}
                 onNotify={onNotify}
+                selectedCemeteryId={selectedCemeteryId}
                 onAddAnotherInSameCarre={() => {
                   setDraftPin(null);
                   setTargetUnnamedTombe(null);
@@ -1295,9 +1750,11 @@ export function PublicExplorer({
           {!contributeMode && selectedTombe && mobilePanel === 'map' && (
             <div className="lg:hidden fixed bottom-16 left-3 right-3 z-[450] max-h-[54vh] overflow-y-auto shadow-2xl rounded-2xl">
               <DeceasedDetailCard
+                idPrefix="detail-mobile"
+                isPanelVisible={!isDesktop}
                 tombe={selectedTombe}
-                landmarks={landmarks}
-                alleys={alleys}
+                landmarks={activeLandmarks}
+                alleys={activeAlleys}
                 guidanceActive={guidanceActive}
                 onStartGuidance={startGuidance}
                 onStopGuidance={stopGuidance}
@@ -1338,7 +1795,7 @@ export function PublicExplorer({
             : [nomInput.trim(), prenomInput.trim()].filter(Boolean).join(' ')
         }
         tombes={exportTargetTombe ? [exportTargetTombe] : displayedTombes}
-        landmarks={landmarks}
+        landmarks={activeLandmarks}
         matchingZones={
           exportTargetTombe
             ? [
@@ -1351,6 +1808,12 @@ export function PublicExplorer({
             : matchingZones
         }
         focusedCarre={focusedCarre}
+      />
+
+      <VideoGuidesModal
+        isOpen={videoModalOpen}
+        onClose={() => setVideoModalOpen(false)}
+        initialTab={videoInitialTab}
       />
     </div>
   );

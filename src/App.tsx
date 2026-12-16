@@ -1,9 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Clock, X } from 'lucide-react';
 import { TopBar, type AppView } from './components/TopBar.tsx';
+import { LandingView } from './components/LandingView.tsx';
 import { PublicExplorer } from './components/PublicExplorer.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { GlobalFooter } from './components/GlobalFooter.tsx';
+import { AppQrModal } from './components/AppQrModal.tsx';
 import { useI18n } from './lib/i18n.tsx';
 import { evaluateTombeSearchMatch, getBilingualDisplayParts } from './lib/phonetic.ts';
 import { flushOfflineQueue } from './lib/offlineQueue.ts';
@@ -11,6 +13,7 @@ import { preloadCemeteryMapTiles } from './lib/tilePreloader.ts';
 import { decodeOfflineShareHash } from './lib/offlineMapExport.ts';
 import { readSavedProches, syncSavedProcheIfPresent } from './lib/favorites.ts';
 import { CEMETERY_ALLEYS, CEMETERY_LANDMARKS } from './data/cemeteryLandmarks.ts';
+import { ORAN_MUSLIM_CEMETERIES } from './data/oranCemeteries.ts';
 import type {
   CemeteryAlley,
   CemeteryLandmark,
@@ -85,9 +88,29 @@ function getInitialSharedTombeId(): string | null {
   }
 }
 
+function getInitialCemeteryId(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('cimetiere');
+    if (!id) return null;
+    return ORAN_MUSLIM_CEMETERIES.some((c) => c.id === id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const { lang, t } = useI18n();
-  const [activeView, setActiveView] = useState<AppView>('explorer');
+  const [activeView, setActiveView] = useState<AppView>(() =>
+    getInitialSharedTombeId() || getInitialCemeteryId() ? 'explorer' : 'landing',
+  );
+  const [activeCemeteryId, setActiveCemeteryId] = useState<string>(
+    () => getInitialCemeteryId() ?? 'ain-el-beida',
+  );
+  const [appQrOpen, setAppQrOpen] = useState(false);
+  const [visibleCemeteryIds, setVisibleCemeteryIds] = useState<string[]>(() =>
+    ORAN_MUSLIM_CEMETERIES.map((c) => c.id),
+  );
   const [tombes, setTombes] = useState<Tombe[]>([]);
   const [matchingZones, setMatchingZones] = useState<MatchingZone[]>([]);
   const [searchTotalMatches, setSearchTotalMatches] = useState(0);
@@ -121,9 +144,29 @@ export default function App() {
     }
   }, []);
 
+  const loadVisibleCemeteries = useCallback(async () => {
+    try {
+      const res = await fetch('/api/cimetieres');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.cimetieres)) {
+        const ids = data.cimetieres
+          .map((c: { id?: string }) => c.id)
+          .filter((id: unknown): id is string => typeof id === 'string');
+        setVisibleCemeteryIds(ids);
+        setActiveCemeteryId((prev) =>
+          ids.length > 0 && !ids.includes(prev) ? ids[0] : prev,
+        );
+      }
+    } catch {
+      // Keep cached list when offline
+    }
+  }, []);
+
   useEffect(() => {
     loadLandmarks();
-  }, [loadLandmarks]);
+    loadVisibleCemeteries();
+  }, [loadLandmarks, loadVisibleCemeteries]);
 
   const showConfirmation = useCallback((payload: Omit<ConfirmationNotice, 'id'>) => {
     const id = Date.now();
@@ -374,6 +417,11 @@ export default function App() {
             }
           } else if (msg.type === 'landmarks_updated') {
             loadLandmarks();
+          } else if (msg.type === 'cemeteries_updated') {
+            loadVisibleCemeteries();
+            if (lastSearchRef.current) {
+              searchTombes(lastSearchRef.current);
+            }
           }
         } catch {
           // ignore keepalive
@@ -385,7 +433,7 @@ export default function App() {
       source?.close();
       window.removeEventListener('online', syncQueueIfOnline);
     };
-  }, [lang, loadLandmarks, searchTombes, showConfirmation, t]);
+  }, [lang, loadLandmarks, loadVisibleCemeteries, searchTombes, showConfirmation, t]);
 
   useEffect(() => {
     return () => {
@@ -405,6 +453,16 @@ export default function App() {
     setActiveView('about');
   }, []);
 
+  const handleSelectCemetery = useCallback((cemeteryId: string) => {
+    setActiveCemeteryId(cemeteryId || 'ain-el-beida');
+    setActiveView('explorer');
+  }, []);
+
+  const handleSearchByWilaya = useCallback((_wilayaCode: string, query: string) => {
+    setActiveView('explorer');
+    searchTombes({ nom: query });
+  }, [searchTombes]);
+
   const lazyFallback = (
     <main className="max-w-3xl mx-auto w-full px-4 py-12 text-center text-sm text-[#52525B]">
       {lang === 'ar' ? 'جارٍ تحميل الصفحة…' : 'Chargement du module…'}
@@ -413,7 +471,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F6F2] text-[#18181B]">
-      <TopBar activeView={activeView} onNavigate={setActiveView} />
+      <TopBar activeView={activeView} onNavigate={setActiveView} onOpenQr={() => setAppQrOpen(true)} />
 
       {/* Real-time Confirmation Message Banner */}
       {notice && (
@@ -456,6 +514,16 @@ export default function App() {
         </div>
       )}
 
+      {activeView === 'landing' && (
+        <LandingView
+          onNavigate={setActiveView}
+          onSelectCemetery={handleSelectCemetery}
+          onSearchByWilaya={handleSearchByWilaya}
+          visibleCemeteryIds={visibleCemeteryIds}
+          onOpenQr={() => setAppQrOpen(true)}
+        />
+      )}
+
       {activeView === 'explorer' && (
         <PublicExplorer
           tombes={tombes}
@@ -475,12 +543,17 @@ export default function App() {
           onReportIssue={handleReportIssue}
           onOpenAbout={() => setActiveView('about')}
           initialSelectedId={focusedTombeId}
+          selectedCemeteryId={activeCemeteryId}
+          onSelectCemeteryId={setActiveCemeteryId}
+          visibleCemeteryIds={visibleCemeteryIds}
         />
       )}
 
       {activeView === 'contribute' && (
         <Suspense fallback={lazyFallback}>
           <ContributeForm
+            activeCemeteryId={activeCemeteryId}
+            visibleCemeteryIds={visibleCemeteryIds}
             onSuccess={(created) => {
               handleUpsertTombe(created);
               showConfirmation({
@@ -522,6 +595,7 @@ export default function App() {
           <AdminDashboard
             onDataMutated={() => {
               loadLandmarks();
+              loadVisibleCemeteries();
               if (lastSearchRef.current) {
                 searchTombes(lastSearchRef.current);
               }
@@ -531,7 +605,13 @@ export default function App() {
       )}
 
       <OfflineIndicator />
-      <GlobalFooter />
+      <GlobalFooter onOpenQr={() => setAppQrOpen(true)} />
+      <AppQrModal
+        open={appQrOpen}
+        onClose={() => setAppQrOpen(false)}
+        visibleCemeteryIds={visibleCemeteryIds}
+        defaultCemeteryId={activeCemeteryId}
+      />
     </div>
   );
 }

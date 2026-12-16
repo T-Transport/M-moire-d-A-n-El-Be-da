@@ -35,9 +35,14 @@ export function isPointInPolygon(
   return inside;
 }
 
-export function isInsideCemeteryPerimeter(lat: number, lng: number): boolean {
-  if (isPointInPolygon(lat, lng, CEMETERY_PERIMETER)) return true;
-  return CEMETERY_ZONES.some((zone) => isPointInPolygon(lat, lng, zone.coordinates));
+export function isInsideCemeteryPerimeter(
+  lat: number,
+  lng: number,
+  perimeter: [number, number][] = CEMETERY_PERIMETER,
+  zones: CemeteryZone[] = CEMETERY_ZONES,
+): boolean {
+  if (isPointInPolygon(lat, lng, perimeter)) return true;
+  return zones.some((zone) => isPointInPolygon(lat, lng, zone.coordinates));
 }
 
 export function extractBaseCarreName(carreLabel: string): string {
@@ -61,15 +66,21 @@ export interface DetectedCemeteryLocation {
   zone: CemeteryZone;
 }
 
-export function detectCemeteryLocation(lat: number, lng: number): DetectedCemeteryLocation {
-  const matchedZone = CEMETERY_ZONES.find((zone) => isPointInPolygon(lat, lng, zone.coordinates));
+export function detectCemeteryLocation(
+  lat: number,
+  lng: number,
+  targetZones: CemeteryZone[] = CEMETERY_ZONES,
+  targetPerimeter: [number, number][] = CEMETERY_PERIMETER,
+  targetCenter: [number, number] = CEMETERY_CENTER,
+): DetectedCemeteryLocation {
+  const matchedZone = targetZones.find((zone) => isPointInPolygon(lat, lng, zone.coordinates));
   const insideCarre = Boolean(matchedZone);
-  const insidePerimeter = isPointInPolygon(lat, lng, CEMETERY_PERIMETER) || insideCarre;
+  const insidePerimeter = isPointInPolygon(lat, lng, targetPerimeter) || insideCarre;
 
-  let zone: CemeteryZone = matchedZone ?? CEMETERY_ZONES[0];
-  if (!matchedZone) {
+  let zone: CemeteryZone = matchedZone ?? targetZones[0];
+  if (!matchedZone && targetZones.length > 0) {
     let bestDist = Infinity;
-    for (const candidate of CEMETERY_ZONES) {
+    for (const candidate of targetZones) {
       const d = haversineMeters(lat, lng, candidate.center[0], candidate.center[1]);
       if (d < bestDist) {
         bestDist = d;
@@ -106,9 +117,9 @@ export function detectCemeteryLocation(lat: number, lng: number): DetectedCemete
 
   let distanceToCemeteryMeters = 0;
   if (!insidePerimeter) {
-    distanceToCemeteryMeters = CEMETERY_PERIMETER.reduce(
+    distanceToCemeteryMeters = targetPerimeter.reduce(
       (min, pt) => Math.min(min, haversineMeters(lat, lng, pt[0], pt[1])),
-      haversineMeters(lat, lng, CEMETERY_CENTER[0], CEMETERY_CENTER[1]),
+      haversineMeters(lat, lng, targetCenter[0], targetCenter[1]),
     );
   }
 
@@ -191,6 +202,9 @@ export function generatePerimeterCrescentSlots(
   bounds: { south: number; north: number; west: number; east: number },
   existingCoords: Array<{ latitude: number; longitude: number }>,
   maxSlots = 90,
+  targetPerimeter: [number, number][] = CEMETERY_PERIMETER,
+  targetZones: CemeteryZone[] = CEMETERY_ZONES,
+  targetCenter: [number, number] = CEMETERY_CENTER,
 ): Array<{ id: string; carre: string; lat: number; lng: number; insideCarre: boolean }> {
   // ~11 m grid aligned deterministically to global coordinates so crescents stay anchored while panning
   const latStep = 0.0001;
@@ -213,14 +227,14 @@ export function generatePerimeterCrescentSlots(
       if (slots.length >= maxSlots) return slots;
       const roundedLng = Number(lng.toFixed(6));
 
-      if (!isPointInPolygon(roundedLat, roundedLng, CEMETERY_PERIMETER)) continue;
+      if (!isPointInPolygon(roundedLat, roundedLng, targetPerimeter)) continue;
 
       const overlapsExisting = existingCoords.some(
         (pt) => haversineMeters(roundedLat, roundedLng, pt.latitude, pt.longitude) < 5,
       );
       if (overlapsExisting) continue;
 
-      const detected = detectCemeteryLocation(roundedLat, roundedLng);
+      const detected = detectCemeteryLocation(roundedLat, roundedLng, targetZones, targetPerimeter, targetCenter);
       slots.push({
         id: `p-${Math.round(roundedLat * 1e5)}-${Math.round(roundedLng * 1e5)}`,
         carre: detected.carre,
@@ -252,14 +266,26 @@ export function estimateWalkMinutes(meters: number): string {
   return `${h} h ${m > 0 ? `${m} min` : ''} à pied`.trim();
 }
 
-export function computeBearingLabel(lat1: number, lon1: number, lat2: number, lon2: number): string {
+export function normalizeAngle360(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
+export function computeBearingDegrees(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const toDeg = (rad: number) => (rad * 180) / Math.PI;
   const y = Math.sin(toRad(lon2 - lon1)) * Math.cos(toRad(lat2));
   const x =
     Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
     Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lon2 - lon1));
-  const bearing = (toDeg(Math.atan2(y, x)) + 360) % 360;
+  return normalizeAngle360(toDeg(Math.atan2(y, x)));
+}
+
+export function computeRelativeCompassAngle(targetBearingDeg: number, headingDeg: number): number {
+  return normalizeAngle360(targetBearingDeg - headingDeg);
+}
+
+export function computeBearingLabel(lat1: number, lon1: number, lat2: number, lon2: number): string {
+  const bearing = computeBearingDegrees(lat1, lon1, lat2, lon2);
   const directions = [
     'Nord',
     'Nord-Est',
@@ -308,8 +334,13 @@ export function formatFrenchDate(dateStr: string | null | undefined): string {
 
 export function extractYear(dateStr: string | null | undefined): string | null {
   if (!dateStr) return null;
-  const match = /^(\d{4})/.exec(dateStr);
-  return match ? match[1] : null;
+  const trimmed = dateStr.trim();
+  const isoMatch = /^(\d{4})(?:[-/]|$)/.exec(trimmed);
+  if (isoMatch) return isoMatch[1];
+  const dmyMatch = /^\d{1,2}[-/]\d{1,2}[-/](\d{4})$/.exec(trimmed);
+  if (dmyMatch) return dmyMatch[1];
+  const anyYear = /\b(1[89]\d{2}|20\d{2}|2100)\b/.exec(trimmed);
+  return anyYear ? anyYear[1] : null;
 }
 
 export function formatLifespan(

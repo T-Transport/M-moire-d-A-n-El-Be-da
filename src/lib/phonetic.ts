@@ -73,7 +73,13 @@ export function normalizeArabic(input: string): string {
 }
 
 export function transliterateArabicToLatin(input: string): string {
-  const cleaned = normalizeArabic(input);
+  // Preserve ة ('a') and ى ('a') for accurate phonetic transliteration (e.g. فلة -> fla, مصطفى -> mstfa)
+  const cleaned = input
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .trim();
   let out = '';
   for (const ch of cleaned) {
     if (ARABIC_CHAR_MAP[ch] !== undefined) {
@@ -152,6 +158,29 @@ export function toConsonantSkeleton(input: string): string {
   return key.replace(/[aeiou]/g, '');
 }
 
+function isSubsequence(sub: string, full: string): boolean {
+  let i = 0;
+  for (let j = 0; j < full.length && i < sub.length; j++) {
+    if (sub[i] === full[j]) i++;
+  }
+  return i === sub.length;
+}
+
+function matchesCrossScriptShortConsonants(
+  qKey: string,
+  tKey: string,
+  qCons: string,
+  tCons: string,
+): boolean {
+  if (qCons.length !== 2 || tCons.length !== 2 || qCons !== tCons) {
+    return false;
+  }
+  if (isSubsequence(qKey, tKey) || isSubsequence(tKey, qKey)) return true;
+  if (levenshtein(qKey, tKey) <= 1) return true;
+  if (/^[aeiou]/.test(qKey) && /^[aeiou]/.test(tKey)) return true;
+  return false;
+}
+
 function levenshtein(a: string, b: string): number {
   if (a === b) return 0;
   if (!a.length) return b.length;
@@ -196,6 +225,8 @@ export function phoneticMatches(query: string, target: string): boolean {
   const tTrim = target.trim();
   if (!qTrim || !tTrim) return false;
 
+  const isCrossScript = hasArabicScript(qTrim) !== hasArabicScript(tTrim);
+
   // 1. Direct normalized substring match (same script)
   if (hasArabicScript(qTrim) && hasArabicScript(tTrim)) {
     if (normalizeArabic(tTrim).includes(normalizeArabic(qTrim))) return true;
@@ -224,6 +255,8 @@ export function phoneticMatches(query: string, target: string): boolean {
     if (tCons.includes(qCons) || (qCons.length >= 4 && levenshtein(qCons, tCons) <= 1)) {
       return true;
     }
+  } else if (isCrossScript && matchesCrossScriptShortConsonants(qKey, tKey, qCons, tCons)) {
+    return true;
   }
 
   // 4. Token-by-token phonetic & typo-tolerant match
@@ -233,10 +266,21 @@ export function phoneticMatches(query: string, target: string): boolean {
     const allTokensMatch = qTokens.every((qt) => {
       const qtk = toPhoneticKey(qt);
       if (qtk.length < 2) return true;
+      const qtkCons = toConsonantSkeleton(qt);
       return tTokens.some((tt) => {
         const ttk = toPhoneticKey(tt);
         if (ttk.includes(qtk)) return true;
         if (qtk.length >= 4 && ttk.length >= 4 && levenshtein(qtk, ttk) <= 1) return true;
+        const ttkCons = toConsonantSkeleton(tt);
+        if (qtkCons.length >= 3 && ttkCons.length >= 3 && ttkCons.includes(qtkCons)) {
+          return true;
+        }
+        if (
+          hasArabicScript(qt) !== hasArabicScript(tt) &&
+          matchesCrossScriptShortConsonants(qtk, ttk, qtkCons, ttkCons)
+        ) {
+          return true;
+        }
         return false;
       });
     });
@@ -403,8 +447,20 @@ export function evaluateTombeSearchMatch(
     }
   }
 
-  if (filter.carre && filter.carre !== 'all' && tombe.carre !== filter.carre) {
-    return { matched: false, matchedViaSpouse: false };
+  if (filter.carre && filter.carre !== 'all') {
+    const extractCarreDigits = (val: string): string | null => {
+      const m = /(?:carr[ée]\s*|^)(\d{1,3})\b/i.exec(val.trim());
+      return m ? String(Number(m[1])) : null;
+    };
+    const filterNum = extractCarreDigits(filter.carre);
+    const tombeNum = extractCarreDigits(tombe.carre);
+    if (filterNum && tombeNum) {
+      if (filterNum !== tombeNum) {
+        return { matched: false, matchedViaSpouse: false };
+      }
+    } else if (tombe.carre.trim().toLowerCase() !== filter.carre.trim().toLowerCase()) {
+      return { matched: false, matchedViaSpouse: false };
+    }
   }
   if (
     filter.region &&
@@ -414,7 +470,17 @@ export function evaluateTombeSearchMatch(
     return { matched: false, matchedViaSpouse: false };
   }
   if (filter.annee && /^\d{4}$/.test(filter.annee)) {
-    if (!tombe.dateDeces || !tombe.dateDeces.startsWith(filter.annee)) {
+    const targetYear = Number(filter.annee);
+    const rawDate = (tombe.dateDeces ?? '').trim();
+    const isoMatch = /^(\d{4})(?:[-/]|$)/.exec(rawDate);
+    const dmyMatch = /^\d{1,2}[-/]\d{1,2}[-/](\d{4})$/.exec(rawDate);
+    const anyYear = /\b(1[89]\d{2}|20\d{2}|2100)\b/.exec(rawDate);
+    const extracted = isoMatch?.[1] ?? dmyMatch?.[1] ?? anyYear?.[1] ?? null;
+    if (!extracted) {
+      return { matched: false, matchedViaSpouse: false };
+    }
+    const deathYear = Number(extracted);
+    if (Math.abs(deathYear - targetYear) > 2) {
       return { matched: false, matchedViaSpouse: false };
     }
   }

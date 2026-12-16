@@ -10,6 +10,7 @@ import {
   Landmark,
   Layers,
   LocateFixed,
+  Moon,
   Navigation,
   Plus,
   X,
@@ -20,6 +21,11 @@ import {
   CEMETERY_PERIMETER,
   CEMETERY_ZONES,
 } from '../data/cemeteryZones.ts';
+import {
+  ORAN_MUSLIM_CEMETERIES,
+  getOranCemeteryById,
+  type OranCemeteryConfig,
+} from '../data/oranCemeteries.ts';
 import {
   CEMETERY_ALLEYS,
   CEMETERY_LANDMARKS,
@@ -38,7 +44,9 @@ import type {
 import type { DraftPin } from './QuickContributePanel.tsx';
 import {
   buildGoogleMapsWalkingUrl,
+  computeBearingDegrees,
   computeBearingLabel,
+  computeRelativeCompassAngle,
   detectCemeteryLocation,
   estimateWalkMinutes,
   extractBaseCarreName,
@@ -47,8 +55,10 @@ import {
   generatePerimeterCrescentSlots,
   haversineMeters,
   isInsideCemeteryPerimeter,
+  normalizeAngle360,
 } from '../lib/geo.ts';
 import { useI18n } from '../lib/i18n.tsx';
+import { useCompassHeading } from '../lib/useCompassHeading.ts';
 import { getBilingualDisplayParts } from '../lib/phonetic.ts';
 import {
   isFullMapPreloaded,
@@ -81,6 +91,9 @@ interface CemeteryMapProps {
   activeCarreFilter: string;
   onZoneClick?: (carreName: string) => void;
   onClearCarreFilter?: () => void;
+  selectedCemeteryId?: string;
+  onSelectCemeteryId?: (cemeteryId: string) => void;
+  visibleCemeteryIds?: string[];
   // Direct-on-map contribution props
   contributeMode: boolean;
   spotlightCarre: string | null;
@@ -298,6 +311,9 @@ export function CemeteryMap({
   activeCarreFilter,
   onZoneClick,
   onClearCarreFilter,
+  selectedCemeteryId = 'ain-el-beida',
+  onSelectCemeteryId,
+  visibleCemeteryIds,
   contributeMode,
   spotlightCarre,
   draftPin,
@@ -311,6 +327,38 @@ export function CemeteryMap({
   onOpenMobileForm,
 }: CemeteryMapProps) {
   const { lang, t, formatZone } = useI18n();
+
+  const visibleCemeteries = useMemo(
+    () =>
+      visibleCemeteryIds
+        ? ORAN_MUSLIM_CEMETERIES.filter((c) => visibleCemeteryIds.includes(c.id))
+        : ORAN_MUSLIM_CEMETERIES,
+    [visibleCemeteryIds],
+  );
+
+  const currentCemetery: OranCemeteryConfig = useMemo(
+    () => getOranCemeteryById(selectedCemeteryId),
+    [selectedCemeteryId],
+  );
+  const currentCenter = currentCemetery.center;
+  const currentZoomLevel = currentCemetery.defaultZoom;
+  const currentPerimeter = currentCemetery.perimeter;
+  const currentZones = currentCemetery.zones;
+  const currentLandmarks =
+    selectedCemeteryId && selectedCemeteryId !== 'ain-el-beida'
+      ? currentCemetery.landmarks
+      : (landmarks && landmarks.length > 0 ? landmarks : currentCemetery.landmarks);
+  const currentAlleys =
+    selectedCemeteryId && selectedCemeteryId !== 'ain-el-beida'
+      ? currentCemetery.alleys
+      : (alleys && alleys.length > 0 ? alleys : currentCemetery.alleys);
+
+  const currentPerimeterRef = useRef(currentPerimeter);
+  currentPerimeterRef.current = currentPerimeter;
+  const currentZonesRef = useRef(currentZones);
+  currentZonesRef.current = currentZones;
+  const currentCenterRef = useRef(currentCenter);
+  currentCenterRef.current = currentCenter;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -338,6 +386,23 @@ export function CemeteryMap({
   onZoomChangeRef.current = onZoomChange;
 
   const [baseLayer, setBaseLayer] = useState<BaseMapLayer>('osm');
+  const [nightMode, setNightMode] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setNightMode(e.matches);
+    };
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+
   const [showZones, setShowZones] = useState(true);
   const [showLandmarks, setShowLandmarks] = useState(true);
   const [currentZoom, setCurrentZoom] = useState(CEMETERY_DEFAULT_ZOOM);
@@ -350,6 +415,34 @@ export function CemeteryMap({
   const [boundaryNotice, setBoundaryNotice] = useState<string | null>(null);
   const boundaryTimerRef = useRef<number | null>(null);
   const [routeDistanceMeters, setRouteDistanceMeters] = useState<number | null>(null);
+  const cumulativeArrowDegRef = useRef<number | null>(null);
+
+  const compass = useCompassHeading(
+    !contributeMode && guidanceActive && Boolean(selectedTombe),
+    userPosition?.heading,
+    userPosition?.speed,
+  );
+
+  const computedGuidanceRoute = useMemo(() => {
+    if (
+      !guidanceActive ||
+      !selectedTombe ||
+      !userPosition ||
+      contributeMode ||
+      !isValidLatLng(userPosition.latitude, userPosition.longitude) ||
+      !isValidLatLng(selectedTombe.latitude, selectedTombe.longitude)
+    ) {
+      return null;
+    }
+    return computePracticablePedestrianRoute(
+      userPosition.latitude,
+      userPosition.longitude,
+      selectedTombe.latitude,
+      selectedTombe.longitude,
+      currentLandmarks,
+      currentAlleys,
+    );
+  }, [guidanceActive, selectedTombe, userPosition, contributeMode, currentLandmarks, currentAlleys]);
 
   const flashBoundaryWarning = useRef<() => void>(() => {});
   flashBoundaryWarning.current = () => {
@@ -385,8 +478,8 @@ export function CemeteryMap({
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
-      center: CEMETERY_CENTER,
-      zoom: CEMETERY_DEFAULT_ZOOM,
+      center: currentCenterRef.current,
+      zoom: currentZoomLevel,
       maxZoom: 20,
       minZoom: 13,
       zoomControl: false,
@@ -399,7 +492,7 @@ export function CemeteryMap({
     const osm = L.tileLayer('/api/tiles/{z}/{x}/{y}.svg', {
       maxZoom: 20,
       maxNativeZoom: 20,
-      attribution: "Plan auto-hébergé · Cimetière d'Aïn El Beïda",
+      attribution: 'Geo-Cimetière · جيو مقبرة',
     });
 
     // Optional online-only satellite view (never bulk-preloaded)
@@ -449,7 +542,7 @@ export function CemeteryMap({
 
       const lat = Number(e.latlng.lat.toFixed(6));
       const lng = Number(e.latlng.lng.toFixed(6));
-      if (!isInsideCemeteryPerimeter(lat, lng)) {
+      if (!isInsideCemeteryPerimeter(lat, lng, currentPerimeterRef.current, currentZonesRef.current)) {
         flashBoundaryWarning.current();
         return;
       }
@@ -496,6 +589,15 @@ export function CemeteryMap({
     };
   }, []);
 
+  // Fly to selected cemetery center when switching cemetery
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!selectedTombe && !draftPin) {
+      safeFlyTo(map, currentCenter, currentZoomLevel, { duration: 0.65 });
+    }
+  }, [selectedCemeteryId, currentCenter, currentZoomLevel, selectedTombe, draftPin]);
+
   // Switch between OpenStreetMap and Satellite tiles
   useEffect(() => {
     const map = mapRef.current;
@@ -521,7 +623,7 @@ export function CemeteryMap({
       setShowZones(true);
       setBaseLayer('satellite');
       const baseName = extractBaseCarreName(spotlightCarre);
-      const zone = CEMETERY_ZONES.find((z) => z.name === baseName);
+      const zone = currentZones.find((z) => z.name === baseName);
       if (zone && !/^À côté du /i.test(spotlightCarre)) {
         const bounds = L.latLngBounds(zone.coordinates);
         const applied = safeFitBounds(map, bounds, { padding: [36, 36], maxZoom: 20 });
@@ -531,12 +633,12 @@ export function CemeteryMap({
       }
     } else if (contributeMode && !spotlightCarre) {
       setShowZones(true);
-      const applied = safeFlyTo(map, CEMETERY_CENTER, 17, { duration: 0.45 });
+      const applied = safeFlyTo(map, currentCenter, 17, { duration: 0.45 });
       if (!applied) {
-        pendingViewRef.current = { type: 'fly', center: CEMETERY_CENTER, zoom: 17, options: { duration: 0.45 } };
+        pendingViewRef.current = { type: 'fly', center: currentCenter, zoom: 17, options: { duration: 0.45 } };
       }
     }
-  }, [contributeMode, spotlightCarre]);
+  }, [contributeMode, spotlightCarre, currentZones, currentCenter]);
 
   // Auto-fit map onto all matching zones when a surname search finds concordances
   useEffect(() => {
@@ -544,7 +646,7 @@ export function CemeteryMap({
     if (!map || contributeMode || selectedTombe || matchingZones.length === 0) return;
 
     const matchedPolygons = matchingZones
-      .map((mz) => CEMETERY_ZONES.find((z) => z.name === extractBaseCarreName(mz.carre)))
+      .map((mz) => currentZones.find((z) => z.name === extractBaseCarreName(mz.carre)))
       .filter((z): z is NonNullable<typeof z> => Boolean(z));
 
     if (matchedPolygons.length === 0) return;
@@ -555,16 +657,16 @@ export function CemeteryMap({
     if (!applied) {
       pendingViewRef.current = { type: 'bounds', bounds, options: { padding: [56, 56], maxZoom: 18 } };
     }
-  }, [matchingCarresKey, contributeMode, selectedTombe]);
+  }, [matchingCarresKey, contributeMode, selectedTombe, currentZones]);
 
-  // Render real Cimetière d'Aïn El Beïda perimeter & 103 visible Carrés with spotlight & matching-zone highlights
+  // Render cemetery perimeter & visible Carrés with spotlight & matching-zone highlights
   useEffect(() => {
     const zonesGroup = zonesLayerRef.current;
     if (!zonesGroup) return;
     zonesGroup.clearLayers();
 
-    // Always outline the authentic 130-hectare Aïn El Beïda perimeter (OSM way/71149848)
-    L.polygon(CEMETERY_PERIMETER, {
+    // Outline current cemetery perimeter
+    L.polygon(currentPerimeter, {
       color: baseLayer === 'satellite' ? '#FDE047' : '#14532D',
       weight: 2,
       opacity: contributeMode && spotlightCarre ? 0.4 : 0.9,
@@ -580,7 +682,7 @@ export function CemeteryMap({
     const focusedBaseName =
       activeCarreFilter !== 'all' ? extractBaseCarreName(activeCarreFilter) : 'all';
 
-    CEMETERY_ZONES.forEach((zone) => {
+    currentZones.forEach((zone) => {
       const isSpotlighted = contributeMode && spotlightBaseName === zone.name;
       const isDimmed = isPlacingPinInSpotlight && !isSpotlighted;
       const isFocused = !contributeMode && focusedBaseName === zone.name;
@@ -674,6 +776,8 @@ export function CemeteryMap({
     onSelectSpotlightCarre,
     formatZone,
     t,
+    currentPerimeter,
+    currentZones,
   ]);
 
   // Smoothly focus map on selected Carré when filtering/clicking a Carré (outside contribute mode)
@@ -681,7 +785,7 @@ export function CemeteryMap({
     const map = mapRef.current;
     if (!map || contributeMode || !activeCarreFilter || activeCarreFilter === 'all') return;
     const baseName = extractBaseCarreName(activeCarreFilter);
-    const zone = CEMETERY_ZONES.find((z) => z.name === baseName);
+    const zone = currentZones.find((z) => z.name === baseName);
     if (zone) {
       const bounds = L.latLngBounds(zone.coordinates);
       const applied = safeFitBounds(map, bounds, { padding: [48, 48], maxZoom: 19 });
@@ -689,7 +793,7 @@ export function CemeteryMap({
         pendingViewRef.current = { type: 'bounds', bounds, options: { padding: [48, 48], maxZoom: 19 } };
       }
     }
-  }, [activeCarreFilter, contributeMode]);
+  }, [activeCarreFilter, contributeMode, currentZones]);
 
   // Render searched/matched tomb markers ONLY (privacy preserved)
   useEffect(() => {
@@ -753,7 +857,7 @@ export function CemeteryMap({
 
     if (!showLandmarks) return;
 
-    const activeAlleys = alleys && alleys.length > 0 ? alleys : CEMETERY_ALLEYS;
+    const activeAlleys = currentAlleys;
     activeAlleys.forEach((alley) => {
       const validCoords = alley.coordinates.filter(([lat, lng]) => isValidLatLng(lat, lng));
       if (validCoords.length < 2) return;
@@ -808,7 +912,7 @@ export function CemeteryMap({
       }
     });
 
-    const activeLandmarks = landmarks.length > 0 ? landmarks : CEMETERY_LANDMARKS;
+    const activeLandmarks = currentLandmarks;
     activeLandmarks.forEach((lm) => {
       if (!isValidLatLng(lm.latitude, lm.longitude)) return;
       const isClosed = lm.estPraticable === false;
@@ -858,7 +962,7 @@ export function CemeteryMap({
       marker.bindPopup(popupHtml);
       marker.addTo(group);
     });
-  }, [showLandmarks, landmarks, alleys, baseLayer, currentZoom, lang, formatZone, t]);
+  }, [showLandmarks, currentLandmarks, currentAlleys, baseLayer, currentZoom, lang, formatZone, t]);
 
   // Render unnamed graves ONLY when zoomed closely into a specific Carré in contribute mode (privacy-safe anti-duplicate helper)
   useEffect(() => {
@@ -925,7 +1029,7 @@ export function CemeteryMap({
     const slots: Array<{ id: string; carre: string; lat: number; lng: number }> = [];
 
     if (targetCarreName && !/^À côté du /i.test(targetCarreName)) {
-      const zone = CEMETERY_ZONES.find((z) => z.name === extractBaseCarreName(targetCarreName));
+      const zone = currentZones.find((z) => z.name === extractBaseCarreName(targetCarreName));
       if (zone) {
         slots.push(...generateCarreCrescentSlots(zone, existingPoints));
       }
@@ -937,6 +1041,9 @@ export function CemeteryMap({
         viewportBounds,
         [...existingPoints, ...slots.map((s) => ({ latitude: s.lat, longitude: s.lng }))],
         currentZoom >= 19 ? 85 : 55,
+        currentPerimeter,
+        currentZones,
+        currentCenter,
       );
       for (const pSlot of perimeterSlots) {
         if (!targetCarreName || !pSlot.insideCarre || /^À côté du /i.test(targetCarreName)) {
@@ -997,6 +1104,9 @@ export function CemeteryMap({
     formatZone,
     viewportBounds,
     currentZoom,
+    currentPerimeter,
+    currentZones,
+    currentCenter,
   ]);
 
   // Render elevated draggable draft tomb marker in contribute mode (clamped strictly inside cemetery perimeter)
@@ -1041,7 +1151,7 @@ export function CemeteryMap({
       const pos = marker.getLatLng();
       const nextLat = Number(pos.lat.toFixed(6));
       const nextLng = Number(pos.lng.toFixed(6));
-      if (!isInsideCemeteryPerimeter(nextLat, nextLng)) {
+      if (!isInsideCemeteryPerimeter(nextLat, nextLng, currentPerimeterRef.current, currentZonesRef.current)) {
         marker.setLatLng([draftPin.lat, draftPin.lng]);
         flashBoundaryWarning.current();
         return;
@@ -1111,27 +1221,13 @@ export function CemeteryMap({
     if (!routeGroup || !map) return;
     routeGroup.clearLayers();
 
-    if (
-      !guidanceActive ||
-      !selectedTombe ||
-      !userPosition ||
-      contributeMode ||
-      !isValidLatLng(userPosition.latitude, userPosition.longitude) ||
-      !isValidLatLng(selectedTombe.latitude, selectedTombe.longitude)
-    ) {
+    if (!computedGuidanceRoute || !selectedTombe || !userPosition) {
       setRouteDistanceMeters(null);
       hasFittedGuidanceRef.current = null;
       return;
     }
 
-    const computedRoute = computePracticablePedestrianRoute(
-      userPosition.latitude,
-      userPosition.longitude,
-      selectedTombe.latitude,
-      selectedTombe.longitude,
-      landmarks,
-      alleys,
-    );
+    const computedRoute = computedGuidanceRoute;
     const safeWaypoints = computedRoute.waypoints.filter(([lat, lng]) => isValidLatLng(lat, lng));
     setRouteDistanceMeters(computedRoute.totalMeters);
 
@@ -1228,10 +1324,10 @@ export function CemeteryMap({
 
       return () => controller.abort();
     }
-  }, [guidanceActive, selectedTombe, userPosition, contributeMode, landmarks, alleys, lang, t]);
+  }, [computedGuidanceRoute, selectedTombe, userPosition, lang, t]);
 
   const handleRecenter = () => {
-    safeFlyTo(mapRef.current, CEMETERY_CENTER, CEMETERY_DEFAULT_ZOOM, { duration: 0.5 });
+    safeFlyTo(mapRef.current, currentCenter, currentZoomLevel, { duration: 0.5 });
   };
 
   const handlePreloadOfflineTiles = async () => {
@@ -1248,26 +1344,74 @@ export function CemeteryMap({
     }
   };
 
-  const directBearing =
-    userPosition && selectedTombe
-      ? computeBearingLabel(
-          userPosition.latitude,
-          userPosition.longitude,
-          selectedTombe.latitude,
-          selectedTombe.longitude,
-        )
-      : null;
+  const compassGuidance = useMemo(() => {
+    if (
+      !guidanceActive ||
+      contributeMode ||
+      !userPosition ||
+      !selectedTombe ||
+      !isValidLatLng(userPosition.latitude, userPosition.longitude) ||
+      !isValidLatLng(selectedTombe.latitude, selectedTombe.longitude)
+    ) {
+      cumulativeArrowDegRef.current = null;
+      return null;
+    }
+
+    const ap = computedGuidanceRoute?.accessPoint ?? null;
+    const useAccessTarget =
+      ap !== null &&
+      isValidLatLng(ap.lat, ap.lng) &&
+      haversineMeters(userPosition.latitude, userPosition.longitude, ap.lat, ap.lng) > 12;
+
+    const targetLat = useAccessTarget ? ap!.lat : selectedTombe.latitude;
+    const targetLng = useAccessTarget ? ap!.lng : selectedTombe.longitude;
+
+    const bearingDeg = computeBearingDegrees(
+      userPosition.latitude,
+      userPosition.longitude,
+      targetLat,
+      targetLng,
+    );
+    const bearingLabel = computeBearingLabel(
+      userPosition.latitude,
+      userPosition.longitude,
+      targetLat,
+      targetLng,
+    );
+
+    const rawAngle =
+      compass.headingDeg !== null
+        ? computeRelativeCompassAngle(bearingDeg, compass.headingDeg)
+        : bearingDeg;
+
+    const prevCum = cumulativeArrowDegRef.current;
+    let smoothAngle = rawAngle;
+    if (prevCum !== null) {
+      const currentMod = normalizeAngle360(prevCum);
+      const shortestDelta = ((rawAngle - currentMod + 540) % 360) - 180;
+      smoothAngle = prevCum + shortestDelta;
+    }
+    cumulativeArrowDegRef.current = smoothAngle;
+
+    return {
+      bearingDeg: Math.round(bearingDeg),
+      bearingLabel,
+      arrowAngleDeg: smoothAngle,
+      isAccessTarget: useAccessTarget,
+      accessLabel: useAccessTarget ? (lang === 'ar' ? ap!.labelAr : ap!.labelFr) : '',
+    };
+  }, [guidanceActive, contributeMode, userPosition, selectedTombe, computedGuidanceRoute, compass.headingDeg, lang]);
 
   const detectedUserZone = userPosition
-    ? detectCemeteryLocation(userPosition.latitude, userPosition.longitude)
+    ? detectCemeteryLocation(userPosition.latitude, userPosition.longitude, currentZones, currentPerimeter, currentCenter)
     : null;
 
   const activeCarreZone = useMemo(
     () =>
       !contributeMode && activeCarreFilter !== 'all'
-        ? CEMETERY_ZONES.find((z) => z.name === extractBaseCarreName(activeCarreFilter)) ?? null
+        ? currentZones.find((z) => z.name === extractBaseCarreName(activeCarreFilter)) ?? null
         : null,
-    [contributeMode, activeCarreFilter],
+    [contributeMode, activeCarreFilter, currentZones],
   );
 
   const activeCarreMatchCount = useMemo(
@@ -1285,7 +1429,7 @@ export function CemeteryMap({
     <div
       className={`relative w-full h-full min-h-[420px] bg-[#E8E6DF] ${
         contributeMode && spotlightCarre ? 'cursor-crosshair' : ''
-      }`}
+      } ${nightMode ? 'cemetery-night-mode' : ''}`}
     >
       <div ref={containerRef} className="w-full h-full" />
 
@@ -1401,6 +1545,21 @@ export function CemeteryMap({
 
           <button
             type="button"
+            onClick={() => setNightMode((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border shadow-md transition-colors min-h-[40px] whitespace-nowrap cursor-pointer ${
+              nightMode
+                ? 'bg-[#18181B] text-[#FDE047] border-[#3F3F46]'
+                : 'bg-white text-[#52525B] border-[#D4D0C5] hover:text-[#18181B]'
+            }`}
+            title={nightMode ? t('nightModeOn') : t('nightModeBtn')}
+            aria-label={nightMode ? t('nightModeOn') : t('nightModeBtn')}
+          >
+            <Moon className={`w-3.5 h-3.5 ${nightMode ? 'text-[#FDE047]' : ''}`} aria-hidden="true" />
+            <span className="hidden md:inline">{t('nightModeBtn')}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleRecenter}
             className="inline-flex items-center justify-center w-10 h-10 bg-white text-[#18181B] hover:text-[#14532D] border border-[#D4D0C5] rounded-xl shadow-md transition-colors cursor-pointer"
             title={t('recenterTitle')}
@@ -1508,6 +1667,33 @@ export function CemeteryMap({
         </div>
       )}
 
+      {/* Cemetery Selector pill when in normal overview */}
+      {!contributeMode && !guidanceActive && !activeCarreZone && onSelectCemeteryId && visibleCemeteries.length > 0 && (
+        <div className="absolute top-3 start-3 z-[400] max-w-[270px] sm:max-w-xs">
+          <div className="bg-white/95 backdrop-blur-sm border border-[#14532D]/35 rounded-xl shadow-md p-1.5 flex items-center gap-2">
+            <span className="text-[#14532D] text-xs font-semibold px-2 shrink-0">
+              {lang === 'ar' ? 'المقبرة' : 'Cimetière'}
+            </span>
+            <select
+              value={
+                visibleCemeteries.some((c) => c.id === selectedCemeteryId)
+                  ? selectedCemeteryId
+                  : (visibleCemeteries[0]?.id ?? '')
+              }
+              onChange={(e) => onSelectCemeteryId(e.target.value)}
+              className="bg-[#F8F9FA] text-xs font-bold text-[#18181B] border border-[#E5E7EB] rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-[#14532D] cursor-pointer truncate w-full"
+              aria-label={lang === 'ar' ? 'اختر المقبرة' : 'Choisir le cimetière'}
+            >
+              {visibleCemeteries.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {lang === 'ar' ? `${c.nomAr} (${c.communeAr})` : `${c.nomFr} (${c.communeFr})`}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+
       {/* Quick Spotlight Card when user clicks a Carré during normal browsing */}
       {!contributeMode && !guidanceActive && activeCarreZone && (
         <div className="absolute top-3 start-3 end-3 sm:end-auto sm:max-w-sm z-[400] bg-white border border-[#14532D]/40 rounded-xl shadow-lg p-3.5 space-y-2.5">
@@ -1602,32 +1788,110 @@ export function CemeteryMap({
 
           {guidanceError ? (
             <p className="text-xs text-[#991B1B] mt-2 leading-relaxed">{guidanceError}</p>
-          ) : userPosition && routeDistanceMeters !== null ? (
-            <div className="mt-2.5 pt-2.5 border-t border-[#E4E2DC] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#18181B] tabular-nums">
-                <Compass className="w-4 h-4 text-[#14532D] shrink-0" aria-hidden="true" />
-                <span>{formatDistance(routeDistanceMeters)}</span>
-                <span className="text-[#A1A1AA]" aria-hidden="true">
-                  ·
-                </span>
-                <span className="text-[#52525B] font-medium">
-                  {estimateWalkMinutes(routeDistanceMeters)}
-                </span>
-                {directBearing && (
-                  <>
-                    <span className="text-[#A1A1AA]" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="text-[#52525B] font-medium">{directBearing}</span>
-                  </>
-                )}
+          ) : userPosition && routeDistanceMeters !== null && compassGuidance ? (
+            <div className="mt-2.5 pt-2.5 border-t border-[#E4E2DC] space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className="relative w-12 h-12 rounded-full bg-[#14532D]/10 border-2 border-[#14532D]/35 flex items-center justify-center shrink-0"
+                    aria-label={`${compassGuidance.bearingLabel} (${compassGuidance.bearingDeg}°)`}
+                  >
+                    <svg
+                      viewBox="0 0 36 36"
+                      className="w-7 h-7 text-[#14532D] transition-transform duration-150 ease-out"
+                      style={{ transform: `rotate(${compassGuidance.arrowAngleDeg}deg)` }}
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M18 4L27 29L18 23.5L9 29L18 4Z"
+                        fill="currentColor"
+                        stroke="#FFFFFF"
+                        strokeWidth="1.5"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm font-semibold text-[#18181B] tabular-nums">
+                      <span>{formatDistance(routeDistanceMeters)}</span>
+                      <span className="text-[#A1A1AA]" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-[#52525B] font-medium">
+                        {estimateWalkMinutes(routeDistanceMeters)}
+                      </span>
+                      <span className="text-[#A1A1AA]" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-[#52525B] font-medium">
+                        {compassGuidance.bearingLabel}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] font-medium text-[#14532D] truncate">
+                      {compassGuidance.isAccessTarget
+                        ? `${t('compassTargetAccess')} ${compassGuidance.accessLabel}`
+                        : t('compassTargetGrave')}
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                          compass.source === 'magnetic'
+                            ? 'bg-[#14532D]/12 text-[#14532D]'
+                            : compass.source === 'gps'
+                              ? 'bg-[#1D4ED8]/12 text-[#1D4ED8]'
+                              : 'bg-[#EFECE6] text-[#52525B]'
+                        }`}
+                      >
+                        <Compass className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>
+                          {compass.source === 'magnetic'
+                            ? t('compassSourceMagnetic')
+                            : compass.source === 'gps'
+                              ? t('compassSourceGps')
+                              : t('compassSourceBearing')}
+                        </span>
+                      </span>
+
+                      <span className="text-[11px] text-[#52525B] font-mono tabular-nums">
+                        GPS ±{Math.round(userPosition.accuracy)} m
+                      </span>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <span className="text-xs text-[#52525B] font-mono tabular-nums">
-                GPS ±{Math.round(userPosition.accuracy)} m
-              </span>
+
+              {compass.needsIosPermission && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void compass.requestPermission();
+                  }}
+                  className="w-full min-h-[38px] px-3 py-1.5 bg-[#14532D]/10 hover:bg-[#14532D]/15 border border-[#14532D]/30 text-[#14532D] text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('enableCompassBtn')}</span>
+                </button>
+              )}
             </div>
           ) : (
-            <p className="text-xs text-[#52525B] mt-2">{t('acquiringGps')}</p>
+            <div className="mt-2 space-y-2">
+              <p className="text-xs text-[#52525B]">{t('acquiringGps')}</p>
+              {compass.needsIosPermission && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void compass.requestPermission();
+                  }}
+                  className="w-full min-h-[38px] px-3 py-1.5 bg-[#14532D]/10 hover:bg-[#14532D]/15 border border-[#14532D]/30 text-[#14532D] text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('enableCompassBtn')}</span>
+                </button>
+              )}
+            </div>
           )}
 
           <p className="mt-2 pt-2 border-t border-[#EFECE6] text-[11px] text-[#27272A] leading-relaxed">

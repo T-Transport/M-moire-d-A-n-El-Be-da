@@ -28,10 +28,14 @@ function saveOfflineQueue(queue: QueuedTombPayload[]) {
 }
 
 export function enqueueOfflineContribution(body: Record<string, unknown>): QueuedTombPayload {
+  const { statut: _ignoredStatut, ...safeBody } = body;
   const item: QueuedTombPayload = {
     id: `offline-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     queuedAt: new Date().toISOString(),
-    body,
+    body: {
+      ...safeBody,
+      photoUrl: null,
+    },
   };
   const next = [...getOfflineQueue(), item];
   saveOfflineQueue(next);
@@ -47,10 +51,14 @@ export async function flushOfflineQueue(): Promise<Tombe[]> {
 
   for (const item of queue) {
     try {
+      const { statut: _ignoredStatut, ...safeBody } = item.body;
       const res = await fetch('/api/tombes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(item.body),
+        body: JSON.stringify({
+          ...safeBody,
+          photoUrl: null,
+        }),
       });
       if (res.ok) {
         const data = await res.json();

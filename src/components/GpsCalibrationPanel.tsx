@@ -23,6 +23,7 @@ export interface GpsCalibrationSnapshot {
 
 interface GpsCalibrationPanelProps {
   autoStart?: boolean;
+  active?: boolean;
   onPositionUpdate: (coords: {
     latitude: number;
     longitude: number;
@@ -41,6 +42,7 @@ interface GpsCalibrationPanelProps {
 
 export const GpsCalibrationPanel: React.FC<GpsCalibrationPanelProps> = ({
   autoStart = false,
+  active = true,
   onPositionUpdate,
   onConfirmPosition,
   onSnapshotChange,
@@ -60,6 +62,8 @@ export const GpsCalibrationPanel: React.FC<GpsCalibrationPanelProps> = ({
   const watchIdRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
   const startedAtRef = useRef<number>(0);
+  const onSnapshotChangeRef = useRef(onSnapshotChange);
+  onSnapshotChangeRef.current = onSnapshotChange;
 
   const stopCalibration = () => {
     if (watchIdRef.current !== null && 'geolocation' in navigator) {
@@ -71,6 +75,17 @@ export const GpsCalibrationPanel: React.FC<GpsCalibrationPanelProps> = ({
       timerRef.current = null;
     }
     setIsCalibrating(false);
+  };
+
+  const handleCancelCalibration = () => {
+    stopCalibration();
+    setLatitude(null);
+    setLongitude(null);
+    setAccuracy(null);
+    setElapsedSeconds(0);
+    setForcedOverride(false);
+    setPositionValidated(false);
+    setGpsError(null);
   };
 
   const startCalibration = () => {
@@ -119,19 +134,33 @@ export const GpsCalibrationPanel: React.FC<GpsCalibrationPanelProps> = ({
   };
 
   useEffect(() => {
-    if (autoStart) {
+    if (autoStart && active) {
       startCalibration();
     }
+    const handlePageHide = () => {
+      stopCalibration();
+    };
+    window.addEventListener('pagehide', handlePageHide);
     return () => {
+      window.removeEventListener('pagehide', handlePageHide);
       if (watchIdRef.current !== null && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
       }
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
+        timerRef.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!active || positionValidated) {
+      stopCalibration();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, positionValidated]);
 
   const isOptimal = accuracy !== null && accuracy <= 5;
   const isStabilizing = accuracy !== null && accuracy > 5 && accuracy <= 10;
@@ -151,7 +180,7 @@ export const GpsCalibrationPanel: React.FC<GpsCalibrationPanelProps> = ({
       : canConfirm || positionValidated;
 
   useEffect(() => {
-    onSnapshotChange?.({
+    onSnapshotChangeRef.current?.({
       latitude,
       longitude,
       accuracy,
@@ -170,7 +199,6 @@ export const GpsCalibrationPanel: React.FC<GpsCalibrationPanelProps> = ({
     forcedOverride,
     positionValidated,
     canSubmit,
-    onSnapshotChange,
   ]);
 
   const gaugePercent =
@@ -197,7 +225,7 @@ export const GpsCalibrationPanel: React.FC<GpsCalibrationPanelProps> = ({
         ) : (
           <button
             type="button"
-            onClick={stopCalibration}
+            onClick={handleCancelCalibration}
             className="min-h-[40px] px-3 py-1.5 rounded border border-[#D5D1C8] bg-white hover:bg-[#F3EFE6] text-[#1C1B19] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Square className="w-3.5 h-3.5 text-[#8B2626]" aria-hidden="true" />

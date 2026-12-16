@@ -85,6 +85,8 @@ export interface GpsPosition {
   longitude: number;
   accuracy: number;
   timestamp: number;
+  heading?: number | null;
+  speed?: number | null;
 }
 
 export interface ConfirmationNotice {
@@ -175,6 +177,7 @@ export type AdminAuditAction =
   | 'sync_supabase'
   | 'bot_keepalive'
   | 'reperes_modifies'
+  | 'cimetieres_modifies'
   | 'export_csv';
 
 export interface AdminAuditEntry {
@@ -186,6 +189,23 @@ export interface AdminAuditEntry {
   targetLabel: string | null;
   isLoi1807: boolean;
   createdAt: string;
+}
+
+export interface CemeteryVisibilityItem {
+  id: string;
+  nom_fr: string;
+  nom_ar: string;
+  commune_fr: string;
+  commune_ar: string;
+  wilaya_code: string;
+  latitude: number;
+  longitude: number;
+  zoom_defaut: number;
+  description_fr: string;
+  description_ar: string;
+  zonesCount: number;
+  statut: 'actif' | 'cache';
+  visible: boolean;
 }
 
 export type LandmarkKind =
@@ -216,3 +236,17 @@ export interface CemeteryAlley {
   coordinates: [number, number][];
   estPraticable?: boolean;
 }
+
+export interface SystemDiagnosticStep {
+  name: string;
+  passed: boolean;
+  detail: string;
+  latencyMs?: number;
+}
+
+export interface SystemDiagnosticResult {
+  success: boolean;
+  steps: SystemDiagnosticStep[];
+  timestamp: string;
+}
+

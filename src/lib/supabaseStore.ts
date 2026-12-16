@@ -9,6 +9,8 @@ import type {
   TombeStatut,
 } from '../types.ts';
 import { evaluateTombeSearchMatch, hasArabicScript } from './phonetic.ts';
+import { listTrashedTombes } from './adminAuditStore.ts';
+import { getSupabaseRestConfig } from './supabaseConfig.ts';
 
 interface SupabaseTombeRow {
   id: string;
@@ -120,60 +122,10 @@ const UNNAMED_NOM = 'NON IDENTIFIÉE';
 const UNNAMED_PRENOM = 'Tombe sans nom';
 const TARGET_TAG_REGEX = /\s*\[MAJ_CIBLE:([0-9a-f-]{36})\]$/i;
 const CACHE_TTL_MS = 5000;
-const SCHEMA_RETRY_INTERVAL_MS = 5 * 60 * 1000;
-const BILINGUAL_COLUMN_NAMES = [
-  'nom_fr',
-  'nom_ar',
-  'prenom_fr',
-  'prenom_ar',
-  'nom_conjoint_fr',
-  'nom_conjoint_ar',
-  'notes_fr',
-  'notes_ar',
-  'langue_reference',
-] as const;
 
 let cachedTombes: Tombe[] | null = null;
 let cachedAt = 0;
 let lastSupabaseReachable = false;
-let gpsAccuracyMissingSince = 0;
-let bilingualColsMissingSince = 0;
-
-function shouldIncludeGpsAccuracy(): boolean {
-  if (gpsAccuracyMissingSince === 0) return true;
-  if (Date.now() - gpsAccuracyMissingSince > SCHEMA_RETRY_INTERVAL_MS) {
-    gpsAccuracyMissingSince = 0;
-    return true;
-  }
-  return false;
-}
-
-function markGpsAccuracyColumnMissing() {
-  if (gpsAccuracyMissingSince === 0) {
-    console.info(
-      'Supabase: colonne optionnelle tombes.gps_accuracy absente pour le moment ; bascule automatique sans perte (stockage local conservé).',
-    );
-  }
-  gpsAccuracyMissingSince = Date.now();
-}
-
-function shouldIncludeBilingualCols(): boolean {
-  if (bilingualColsMissingSince === 0) return true;
-  if (Date.now() - bilingualColsMissingSince > SCHEMA_RETRY_INTERVAL_MS) {
-    bilingualColsMissingSince = 0;
-    return true;
-  }
-  return false;
-}
-
-function markBilingualColsMissing() {
-  if (bilingualColsMissingSince === 0) {
-    console.info(
-      'Supabase: colonnes bilingues optionnelles (nom_fr/nom_ar/langue_reference) absentes pour le moment ; bascule automatique sans perte (stockage local conservé).',
-    );
-  }
-  bilingualColsMissingSince = Date.now();
-}
 
 function invalidateTombesCache() {
   cachedTombes = null;
@@ -299,32 +251,7 @@ export function isUnnamedTombeName(nom: string): boolean {
 }
 
 function getSupabaseConfig() {
-  const rawUrl = process.env['SUPABASE_URL'] ?? process.env['VITE_SUPABASE_URL'] ?? 'https://zsbkvjljpmbcospfwkxy.supabase.co';
-  const rawPub =
-    process.env['SUPABASE_PUBLISHABLE_KEY'] ??
-    process.env['SUPABASE_ANON_KEY'] ??
-    process.env['VITE_SUPABASE_PUBLISHABLE_KEY'] ??
-    process.env['SUPABASE_SECRET_KEY'] ??
-    'sb_publishable_J5BRE9ABe8XB7HxpEi8q4Q_rEahsQU-';
-  const rawSec =
-    process.env['SUPABASE_SECRET_KEY'] ??
-    process.env['SUPABASE_SERVICE_ROLE_KEY'] ??
-    process.env['VITE_SUPABASE_SECRET_KEY'] ??
-    rawPub ??
-    'sb_secret_dLmxxmp4Hi292jDEPsEZFQ_ZR0GMfiF';
-
-  const url = rawUrl.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
-  const publishableKey = rawPub.trim().replace(/^["']|["']$/g, '');
-  const secretKey = rawSec.trim().replace(/^["']|["']$/g, '');
-
-  if (url && url.startsWith('https://')) {
-    return { url, publishableKey, secretKey };
-  }
-  return {
-    url: 'https://zsbkvjljpmbcospfwkxy.supabase.co',
-    publishableKey: 'sb_publishable_J5BRE9ABe8XB7HxpEi8q4Q_rEahsQU-',
-    secretKey: 'sb_secret_dLmxxmp4Hi292jDEPsEZFQ_ZR0GMfiF',
-  };
+  return getSupabaseRestConfig();
 }
 
 function unpackNotesAndTarget(rawNotes?: string | null): {
@@ -548,47 +475,39 @@ function mapSupabaseRow(row: SupabaseTombeRow): Tombe {
   };
 }
 
-function toSupabasePayload(
-  tombe: Tombe,
-  options: { includeGpsAccuracy?: boolean; includeBilingualCols?: boolean } = {},
-): Record<string, unknown> {
+function toSupabasePayload(tombe: Tombe): Record<string, unknown> {
   // Supabase CHECK constraint may allow ('valide','en_attente') — unnamed validated tombs are stored as 'valide' with nom='NON IDENTIFIÉE'
   const dbStatut = tombe.statut === 'en_attente' ? 'en_attente' : 'valide';
-  const payload: Record<string, unknown> = {
+  const packedNotes = packNotesAndTarget(tombe.notes, tombe.cibleTombeId);
+  return {
     id: tombe.id,
     nom: tombe.nom,
     prenom: tombe.prenom,
     nom_conjoint: tombe.nomConjoint || null,
+    nom_fr: tombe.nomFr || null,
+    nom_ar: tombe.nomAr || null,
+    prenom_fr: tombe.prenomFr || null,
+    prenom_ar: tombe.prenomAr || null,
+    nom_conjoint_fr: tombe.nomConjointFr || null,
+    nom_conjoint_ar: tombe.nomConjointAr || null,
+    notes_fr: tombe.notesFr || null,
+    notes_ar: tombe.notesAr || null,
+    langue_reference: tombe.langueReference === 'ar' ? 'ar' : 'fr',
     date_naissance: tombe.dateNaissance || null,
     date_deces: tombe.dateDeces || null,
     carre: tombe.carre,
     region_carre: tombe.regionCarre,
     latitude: tombe.latitude,
     longitude: tombe.longitude,
+    gps_accuracy:
+      typeof tombe.gpsAccuracy === 'number' && Number.isFinite(tombe.gpsAccuracy)
+        ? Math.round(tombe.gpsAccuracy * 10) / 10
+        : null,
     photo_url: null,
+    notes: packedNotes,
     statut: dbStatut,
     date_ajout: tombe.dateAjout,
   };
-  if (options.includeGpsAccuracy !== false && shouldIncludeGpsAccuracy()) {
-    payload.gps_accuracy =
-      typeof tombe.gpsAccuracy === 'number' && Number.isFinite(tombe.gpsAccuracy)
-        ? Math.round(tombe.gpsAccuracy * 10) / 10
-        : null;
-  }
-  if (options.includeBilingualCols !== false && shouldIncludeBilingualCols()) {
-    payload.nom_fr = tombe.nomFr || null;
-    payload.nom_ar = tombe.nomAr || null;
-    payload.prenom_fr = tombe.prenomFr || null;
-    payload.prenom_ar = tombe.prenomAr || null;
-    payload.nom_conjoint_fr = tombe.nomConjointFr || null;
-    payload.nom_conjoint_ar = tombe.nomConjointAr || null;
-    payload.notes_fr = tombe.notesFr || null;
-    payload.notes_ar = tombe.notesAr || null;
-    payload.langue_reference = tombe.langueReference === 'ar' ? 'ar' : 'fr';
-  }
-  const packedNotes = packNotesAndTarget(tombe.notes, tombe.cibleTombeId);
-  payload.notes = packedNotes;
-  return payload;
 }
 
 function buildSupabaseHeaders(apiKey: string, extra?: Record<string, string>) {
@@ -611,13 +530,6 @@ class SupabaseHttpError extends Error {
     this.status = status;
     this.detail = detail;
   }
-}
-
-function isMissingOptionalColumnError(err: unknown): boolean {
-  if (!(err instanceof SupabaseHttpError) || err.status !== 400) return false;
-  const low = err.detail.toLowerCase();
-  if (low.includes('gps_accuracy')) return true;
-  return BILINGUAL_COLUMN_NAMES.some((col) => low.includes(col));
 }
 
 async function supabaseFetch<T>(
@@ -644,20 +556,8 @@ async function supabaseFetch<T>(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      const low = errText.toLowerCase();
-      const isOptionalGpsColMissing = res.status === 400 && low.includes('gps_accuracy');
-      const isOptionalBilingualColMissing =
-        res.status === 400 && BILINGUAL_COLUMN_NAMES.some((col) => low.includes(col));
-      if (isOptionalGpsColMissing) {
-        markGpsAccuracyColumnMissing();
-      }
-      if (isOptionalBilingualColMissing) {
-        markBilingualColsMissing();
-      }
-      if (!isOptionalGpsColMissing && !isOptionalBilingualColMissing) {
-        console.error(`Supabase REST error (${res.status}):`, errText);
-        lastSupabaseReachable = false;
-      }
+      console.error(`Supabase REST error (${res.status}):`, errText);
+      lastSupabaseReachable = false;
       throw new SupabaseHttpError(res.status, errText);
     }
 
@@ -677,35 +577,6 @@ async function supabaseFetch<T>(
   } finally {
     clearTimeout(timeout);
   }
-}
-
-async function executeSupabaseWriteWithFallback<T>(
-  endpoint: string,
-  buildBody: (opts: { includeGpsAccuracy: boolean; includeBilingualCols: boolean }) => unknown,
-  options: { method: 'POST' | 'PATCH'; prefer: string },
-): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const body = buildBody({
-      includeGpsAccuracy: shouldIncludeGpsAccuracy(),
-      includeBilingualCols: shouldIncludeBilingualCols(),
-    });
-    try {
-      return await supabaseFetch<T>(endpoint, {
-        method: options.method,
-        body,
-        admin: true,
-        prefer: options.prefer,
-      });
-    } catch (err) {
-      lastError = err;
-      if (isMissingOptionalColumnError(err)) {
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw lastError;
 }
 
 async function readSyncState(): Promise<SyncStateFile> {
@@ -840,56 +711,80 @@ export async function syncLocalBackupToSupabase(): Promise<{
       state.pendingDeleteIds = state.pendingDeleteIds.filter((x) => x !== delId);
     }
 
-    // 2. Push ONLY explicitly queued offline/pending local upserts (NEVER resurrect deleted records!)
+    // 2. Fetch live Supabase truth & trash registry before pushing any pending local records
+    //    so offline changes can NEVER overwrite validated records or resurrect deleted/merged graves.
+    const [existingRemote, trashedEntries] = await Promise.all([
+      supabaseFetch<SupabaseTombeRow[]>(
+        'tombes?select=*&order=date_ajout.desc&limit=5000',
+        { admin: true },
+      ),
+      listTrashedTombes().catch(() => []),
+    ]);
+    const remoteById = new Map(existingRemote.map((r) => [r.id, r]));
+    const trashedTombIds = new Set<string>(
+      trashedEntries.filter((entry) => Boolean(entry?.tombe?.id)).map((entry) => entry.tombe.id),
+    );
+
     const pendingSet = new Set(state.pendingUpsertIds.filter((id) => !deletedSet.has(id)));
     const toPush: Tombe[] = [];
     if (pendingSet.size > 0) {
       for (const item of local) {
-        if (pendingSet.has(item.id)) {
-          toPush.push(item);
+        if (!pendingSet.has(item.id)) continue;
+
+        // Never resurrect a record deleted or merged by an administrator
+        if (deletedSet.has(item.id) || trashedTombIds.has(item.id)) {
+          continue;
         }
+        // Never push a proposal whose target was deleted or merged in the meantime
+        if (
+          item.cibleTombeId &&
+          (deletedSet.has(item.cibleTombeId) ||
+            trashedTombIds.has(item.cibleTombeId) ||
+            !remoteById.has(item.cibleTombeId))
+        ) {
+          continue;
+        }
+
+        if (remoteById.has(item.id)) {
+          // Existing remote record: NEVER overwrite directly; push strictly as an en_attente proposal via cibleTombeId
+          toPush.push({
+            ...item,
+            id: crypto.randomUUID(),
+            statut: 'en_attente',
+            cibleTombeId: item.id,
+            photoUrl: null,
+          });
+        } else if (item.statut === 'en_attente') {
+          // Brand-new offline contribution: strictly en_attente
+          toPush.push({
+            ...item,
+            statut: 'en_attente',
+            photoUrl: null,
+          });
+        }
+        // Else: item.statut was 'valide'/'non_identifiee' locally, is absent remotely, and wasn't created offline -> deleted/merged remotely; do not resurrect.
       }
     }
 
     if (toPush.length > 0) {
-      await executeSupabaseWriteWithFallback<SupabaseTombeRow[]>(
-        'tombes?on_conflict=id',
-        (opts) => toPush.map((t) => toSupabasePayload(t, opts)),
-        { method: 'POST', prefer: 'resolution=merge-duplicates,return=minimal' },
-      );
+      await supabaseFetch<SupabaseTombeRow[]>('tombes', {
+        method: 'POST',
+        body: toPush.map((t) => toSupabasePayload(t)),
+        admin: true,
+        prefer: 'return=minimal',
+      });
       syncedUpserts = toPush.length;
     }
 
     // 3. Refresh full dataset from Supabase (truth source) and mirror cleanly to local backup
-    const freshRemote = await supabaseFetch<SupabaseTombeRow[]>(
-      'tombes?select=*&order=date_ajout.desc&limit=5000',
-      { admin: true },
-    );
-    const localById = new Map(local.map((t) => [t.id, t]));
-    const mapped = freshRemote.map((raw) => {
-      const m = mapSupabaseRow(raw);
-      const hasRemoteBilingual =
-        raw.nom_fr !== undefined || raw.nom_ar !== undefined || raw.langue_reference !== undefined;
-      if (!hasRemoteBilingual) {
-        const prev = localById.get(m.id);
-        if (prev) {
-          return {
-            ...m,
-            nomFr: prev.nomFr ?? m.nomFr ?? null,
-            nomAr: prev.nomAr ?? m.nomAr ?? null,
-            prenomFr: prev.prenomFr ?? m.prenomFr ?? null,
-            prenomAr: prev.prenomAr ?? m.prenomAr ?? null,
-            nomConjointFr: prev.nomConjointFr ?? m.nomConjointFr ?? null,
-            nomConjointAr: prev.nomConjointAr ?? m.nomConjointAr ?? null,
-            notesFr: prev.notesFr ?? m.notesFr ?? null,
-            notesAr: prev.notesAr ?? m.notesAr ?? null,
-            langueReference: prev.langueReference ?? m.langueReference ?? 'fr',
-            gpsAccuracy: m.gpsAccuracy ?? prev.gpsAccuracy ?? null,
-          };
-        }
-      }
-      return m;
-    });
+    const freshRemote =
+      toPush.length > 0
+        ? await supabaseFetch<SupabaseTombeRow[]>(
+            'tombes?select=*&order=date_ajout.desc&limit=5000',
+            { admin: true },
+          )
+        : existingRemote;
+    const mapped = freshRemote.map((raw) => mapSupabaseRow(raw));
     await writeLocalTombes(mapped);
 
     state.pendingUpsertIds = [];
@@ -935,11 +830,12 @@ export async function runSupabaseKeepAliveHeartbeat(): Promise<{
     try {
       if (local.length > 0) {
         // Idempotent upsert of 1 existing record with exact same values (zero data mutation, genuine SQL write)
-        await executeSupabaseWriteWithFallback<SupabaseTombeRow[]>(
-          'tombes?on_conflict=id',
-          (opts) => [toSupabasePayload(local[0], opts)],
-          { method: 'POST', prefer: 'resolution=merge-duplicates,return=minimal' },
-        );
+        await supabaseFetch<SupabaseTombeRow[]>('tombes?on_conflict=id', {
+          method: 'POST',
+          body: [toSupabasePayload(local[0])],
+          admin: true,
+          prefer: 'resolution=merge-duplicates,return=minimal',
+        });
         heartbeatWritten = true;
       } else {
         // Empty table fallback: perform a lightweight authenticated read query
@@ -1046,32 +942,7 @@ async function fetchAllTombesCached(): Promise<Tombe[]> {
         allRaw.push(...page);
         if (page.length < pageSize) break;
       }
-      const existingLocal = await readLocalTombes().catch(() => []);
-      const localById = new Map(existingLocal.map((t) => [t.id, t]));
-      rows = allRaw.map((raw) => {
-        const m = mapSupabaseRow(raw);
-        const hasRemoteBilingual =
-          raw.nom_fr !== undefined || raw.nom_ar !== undefined || raw.langue_reference !== undefined;
-        if (!hasRemoteBilingual) {
-          const prev = localById.get(m.id);
-          if (prev) {
-            return {
-              ...m,
-              nomFr: prev.nomFr ?? m.nomFr ?? null,
-              nomAr: prev.nomAr ?? m.nomAr ?? null,
-              prenomFr: prev.prenomFr ?? m.prenomFr ?? null,
-              prenomAr: prev.prenomAr ?? m.prenomAr ?? null,
-              nomConjointFr: prev.nomConjointFr ?? m.nomConjointFr ?? null,
-              nomConjointAr: prev.nomConjointAr ?? m.nomConjointAr ?? null,
-              notesFr: prev.notesFr ?? m.notesFr ?? null,
-              notesAr: prev.notesAr ?? m.notesAr ?? null,
-              langueReference: prev.langueReference ?? m.langueReference ?? 'fr',
-              gpsAccuracy: m.gpsAccuracy ?? prev.gpsAccuracy ?? null,
-            };
-          }
-        }
-        return m;
-      });
+      rows = allRaw.map((raw) => mapSupabaseRow(raw));
       // Keep local backup automatically mirrored after every live read
       await writeLocalTombes(rows).catch(() => {});
     } catch {
@@ -1191,30 +1062,16 @@ async function insertTombeRecord(data: {
   const cfg = getSupabaseConfig();
   if (cfg) {
     try {
-      const rows = await executeSupabaseWriteWithFallback<SupabaseTombeRow[]>(
-        'tombes',
-        (opts) => toSupabasePayload(createdLocal, opts),
-        { method: 'POST', prefer: 'return=representation' },
-      );
+      const rows = await supabaseFetch<SupabaseTombeRow[]>('tombes', {
+        method: 'POST',
+        body: toSupabasePayload(createdLocal),
+        admin: true,
+        prefer: 'return=representation',
+      });
       const rawRow = rows?.[0];
       const mapped = rawRow ? mapSupabaseRow(rawRow) : createdLocal;
       const finalRecord: Tombe = {
         ...mapped,
-        nomFr: rawRow?.nom_fr !== undefined ? mapped.nomFr : createdLocal.nomFr,
-        nomAr: rawRow?.nom_ar !== undefined ? mapped.nomAr : createdLocal.nomAr,
-        prenomFr: rawRow?.prenom_fr !== undefined ? mapped.prenomFr : createdLocal.prenomFr,
-        prenomAr: rawRow?.prenom_ar !== undefined ? mapped.prenomAr : createdLocal.prenomAr,
-        nomConjointFr:
-          rawRow?.nom_conjoint_fr !== undefined ? mapped.nomConjointFr : createdLocal.nomConjointFr,
-        nomConjointAr:
-          rawRow?.nom_conjoint_ar !== undefined ? mapped.nomConjointAr : createdLocal.nomConjointAr,
-        notesFr: rawRow?.notes_fr !== undefined ? mapped.notesFr : createdLocal.notesFr,
-        notesAr: rawRow?.notes_ar !== undefined ? mapped.notesAr : createdLocal.notesAr,
-        langueReference:
-          rawRow?.langue_reference !== undefined
-            ? mapped.langueReference
-            : createdLocal.langueReference,
-        gpsAccuracy: mapped.gpsAccuracy ?? createdLocal.gpsAccuracy ?? null,
         statut: data.statut,
         cibleTombeId: data.cibleTombeId ?? null,
         photoUrl: null,
@@ -1286,11 +1143,11 @@ export async function createCollaborativeTombe(input: CreateTombeInput): Promise
   });
 
   // Check explicit target tomb (either identifying an unnamed tomb or proposing a modification to an identified tomb)
-  const explicitTarget = input.cibleTombeId
-    ? all.find((t) => t.id === input.cibleTombeId) ?? null
-    : null;
-
-  if (explicitTarget) {
+  if (input.cibleTombeId) {
+    const explicitTarget = all.find((t) => t.id === input.cibleTombeId) ?? null;
+    if (!explicitTarget) {
+      throw new Error('TARGET_TOMBE_UNAVAILABLE');
+    }
     const isIdentifyingUnnamed = !isTombeIdentified(explicitTarget);
     const { tombe, storageMode } = await insertTombeRecord({
       nom: resolved.nom,
@@ -1553,40 +1410,20 @@ export async function updateTombeById(id: string, patch: UpdateTombeInput): Prom
   const cfg = getSupabaseConfig();
   if (cfg) {
     try {
-      const rows = await executeSupabaseWriteWithFallback<SupabaseTombeRow[]>(
+      const payload = toSupabasePayload(updatedLocal);
+      delete payload.id;
+      delete payload.date_ajout;
+      const rows = await supabaseFetch<SupabaseTombeRow[]>(
         `tombes?id=eq.${encodeURIComponent(id)}`,
-        (opts) => {
-          const payload = toSupabasePayload(updatedLocal, opts);
-          delete payload.id;
-          delete payload.date_ajout;
-          return payload;
+        {
+          method: 'PATCH',
+          body: payload,
+          admin: true,
+          prefer: 'return=representation',
         },
-        { method: 'PATCH', prefer: 'return=representation' },
       );
       const rawRow = rows?.[0];
-      const mappedRaw = rawRow ? mapSupabaseRow(rawRow) : updatedLocal;
-      const mapped: Tombe = {
-        ...mappedRaw,
-        nomFr: rawRow?.nom_fr !== undefined ? mappedRaw.nomFr : updatedLocal.nomFr,
-        nomAr: rawRow?.nom_ar !== undefined ? mappedRaw.nomAr : updatedLocal.nomAr,
-        prenomFr: rawRow?.prenom_fr !== undefined ? mappedRaw.prenomFr : updatedLocal.prenomFr,
-        prenomAr: rawRow?.prenom_ar !== undefined ? mappedRaw.prenomAr : updatedLocal.prenomAr,
-        nomConjointFr:
-          rawRow?.nom_conjoint_fr !== undefined
-            ? mappedRaw.nomConjointFr
-            : updatedLocal.nomConjointFr,
-        nomConjointAr:
-          rawRow?.nom_conjoint_ar !== undefined
-            ? mappedRaw.nomConjointAr
-            : updatedLocal.nomConjointAr,
-        notesFr: rawRow?.notes_fr !== undefined ? mappedRaw.notesFr : updatedLocal.notesFr,
-        notesAr: rawRow?.notes_ar !== undefined ? mappedRaw.notesAr : updatedLocal.notesAr,
-        langueReference:
-          rawRow?.langue_reference !== undefined
-            ? mappedRaw.langueReference
-            : updatedLocal.langueReference,
-        gpsAccuracy: mappedRaw.gpsAccuracy ?? updatedLocal.gpsAccuracy ?? null,
-      };
+      const mapped = rawRow ? mapSupabaseRow(rawRow) : updatedLocal;
       await upsertLocalBackupMirror(mapped);
       await markSupabaseSynced([id]);
       invalidateTombesCache();
@@ -1819,4 +1656,135 @@ export async function bulkMergeDuplicateTombes(
   }
 
   return { merged, skippedCount };
+}
+
+export interface SystemDiagnosticStep {
+  name: string;
+  passed: boolean;
+  detail: string;
+  latencyMs?: number;
+}
+
+export interface SystemDiagnosticResult {
+  success: boolean;
+  steps: SystemDiagnosticStep[];
+  timestamp: string;
+}
+
+export async function runSystemDiagnostic(): Promise<SystemDiagnosticResult> {
+  const steps: SystemDiagnosticStep[] = [];
+  let success = true;
+
+  // Step 1: Connection & REST Ping
+  const startPing = Date.now();
+  try {
+    const res = await supabaseFetch<unknown[]>('tombes?select=id&limit=1', { admin: true });
+    const latency = Date.now() - startPing;
+    steps.push({
+      name: 'Connexion Supabase REST & RLS',
+      passed: Array.isArray(res),
+      detail: Array.isArray(res) ? `Connexion établie (${latency}ms)` : 'Réponse invalide',
+      latencyMs: latency,
+    });
+  } catch (err: unknown) {
+    success = false;
+    steps.push({
+      name: 'Connexion Supabase REST & RLS',
+      passed: false,
+      detail: err instanceof Error ? err.message : 'Erreur de connexion Supabase',
+    });
+  }
+
+  // Step 2: Write Test (INSERT)
+  const testId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : '123e4567-e89b-12d3-a456-426614174000';
+  const startInsert = Date.now();
+  try {
+    const payload = {
+      id: testId,
+      nom: 'SYSTEM_DIAGNOSTIC_TEST',
+      prenom: 'QA Audit',
+      carre: 'Carré 1',
+      region_carre: 'Secteur Nord',
+      latitude: 35.6595,
+      longitude: -0.65868,
+      statut: 'en_attente',
+      date_ajout: new Date().toISOString(),
+    };
+    await supabaseFetch('tombes', {
+      method: 'POST',
+      admin: true,
+      body: payload,
+      prefer: 'return=minimal',
+    });
+    const latency = Date.now() - startInsert;
+    steps.push({
+      name: 'Écriture Test (INSERT)',
+      passed: true,
+      detail: `Ligne test insérée avec succès (${latency}ms)`,
+      latencyMs: latency,
+    });
+  } catch (err: unknown) {
+    success = false;
+    steps.push({
+      name: 'Écriture Test (INSERT)',
+      passed: false,
+      detail: err instanceof Error ? err.message : "Erreur d'insertion",
+    });
+  }
+
+  // Step 3: Read Test (SELECT)
+  const startSelect = Date.now();
+  try {
+    const found = await supabaseFetch<SupabaseTombeRow[]>(`tombes?id=eq.${encodeURIComponent(testId)}&select=*`, {
+      admin: true,
+    });
+    const passed = Array.isArray(found) && found.length > 0;
+    const latency = Date.now() - startSelect;
+    steps.push({
+      name: 'Lecture Test (SELECT)',
+      passed,
+      detail: passed ? `Ligne lue et validée (${latency}ms)` : 'Ligne introuvable après insertion',
+      latencyMs: latency,
+    });
+    if (!passed) success = false;
+  } catch (err: unknown) {
+    success = false;
+    steps.push({
+      name: 'Lecture Test (SELECT)',
+      passed: false,
+      detail: err instanceof Error ? err.message : 'Erreur de lecture',
+    });
+  }
+
+  // Step 4: Delete Test (DELETE Cleanup)
+  const startDelete = Date.now();
+  try {
+    await supabaseFetch(`tombes?id=eq.${encodeURIComponent(testId)}`, {
+      method: 'DELETE',
+      admin: true,
+      prefer: 'return=minimal',
+    });
+    const latency = Date.now() - startDelete;
+    steps.push({
+      name: 'Suppression Test (DELETE / Cleanup)',
+      passed: true,
+      detail: `Nettoyage réussi (${latency}ms)`,
+      latencyMs: latency,
+    });
+  } catch (err: unknown) {
+    success = false;
+    steps.push({
+      name: 'Suppression Test (DELETE / Cleanup)',
+      passed: false,
+      detail: err instanceof Error ? err.message : 'Erreur de suppression',
+    });
+  }
+
+  return {
+    success,
+    steps,
+    timestamp: new Date().toISOString(),
+  };
 }

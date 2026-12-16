@@ -1,5 +1,5 @@
-import { CEMETERY_PERIMETER, CEMETERY_ZONES } from '../data/cemeteryZones.ts';
 import { CEMETERY_ALLEYS, CEMETERY_LANDMARKS } from '../data/cemeteryLandmarks.ts';
+import { ORAN_MUSLIM_CEMETERIES } from '../data/oranCemeteries.ts';
 import type { CemeteryAlley, CemeteryLandmark } from '../types.ts';
 
 const TILE_SIZE = 256;
@@ -62,7 +62,7 @@ function bboxIntersects(
 
 /**
  * Self-hosted, 100% policy-compliant vector-crisp SVG cartographic tile renderer
- * for Cimetière d'Aïn El Beïda (Oran). Avoids any bulk scraping of third-party
+ * for all Muslim cemeteries in Oran (Wilaya 31). Avoids any bulk scraping of third-party
  * OpenStreetMap tile servers and caches cleanly offline in the PWA Service Worker.
  */
 export function renderSelfHostedCemeteryTileSvg(
@@ -93,102 +93,106 @@ export function renderSelfHostedCemeteryTileSvg(
     `<path d="M0 64H256M0 128H256M0 192H256M64 0V256M128 0V256M192 0V256" stroke="#E4DFD3" stroke-width="0.6"/>`,
   );
 
-  // Authentic cemetery perimeter (130 ha ground fill)
-  if (bboxIntersects(CEMETERY_PERIMETER, bSouth, bNorth, bWest, bEast)) {
-    const perimPts = coordsToSvgPoints(CEMETERY_PERIMETER, x, y, z);
+  for (const cemetery of ORAN_MUSLIM_CEMETERIES) {
+    if (!bboxIntersects(cemetery.perimeter, bSouth, bNorth, bWest, bEast)) {
+      continue;
+    }
+
+    // Cemetery perimeter ground fill
+    const perimPts = coordsToSvgPoints(cemetery.perimeter, x, y, z);
     parts.push(
       `<polygon points="${perimPts}" fill="#E6EFE5" stroke="#14532D" stroke-width="2" stroke-linejoin="round"/>`,
     );
-  }
 
-  // 103 delimited Carré parcels rendered directly inside the base map tile
-  for (const zone of CEMETERY_ZONES) {
-    if (!bboxIntersects(zone.coordinates, bSouth, bNorth, bWest, bEast)) continue;
-    const pts = coordsToSvgPoints(zone.coordinates, x, y, z);
-    parts.push(
-      `<polygon points="${pts}" fill="#F6F9F4" stroke="#8FB39B" stroke-width="${z >= 17 ? 1.1 : 0.7}"/>`,
-    );
+    // Delimited Carré parcels rendered directly inside the base map tile
+    for (const zone of cemetery.zones) {
+      if (!bboxIntersects(zone.coordinates, bSouth, bNorth, bWest, bEast)) continue;
+      const pts = coordsToSvgPoints(zone.coordinates, x, y, z);
+      parts.push(
+        `<polygon points="${pts}" fill="#F6F9F4" stroke="#8FB39B" stroke-width="${z >= 17 ? 1.1 : 0.7}"/>`,
+      );
 
-    // Bake crisp Carré number labels at zoom >= 16 directly into the self-hosted map
-    if (z >= 16) {
-      const cx = lngToPixelX(zone.center[1], x, z);
-      const cy = latToPixelY(zone.center[0], y, z);
-      if (cx >= -24 && cx <= 280 && cy >= -16 && cy <= 272) {
-        const fontSize = z >= 18 ? 11 : z === 17 ? 9.5 : 8;
-        const label = z >= 18 ? `Carré ${zone.code}` : `C${zone.code}`;
+      // Bake crisp Carré number labels at zoom >= 16 directly into the self-hosted map
+      if (z >= 16) {
+        const cx = lngToPixelX(zone.center[1], x, z);
+        const cy = latToPixelY(zone.center[0], y, z);
+        if (cx >= -24 && cx <= 280 && cy >= -16 && cy <= 272) {
+          const fontSize = z >= 18 ? 11 : z === 17 ? 9.5 : 8;
+          const label = z >= 18 ? `Carré ${zone.code}` : `C${zone.code}`;
+          parts.push(
+            `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="${fontSize}" font-weight="600" fill="#14532D" fill-opacity="0.72">${label}</text>`,
+          );
+        }
+      }
+    }
+
+    const cemAlleys = cemetery.id === 'ain-el-beida' ? alleys : cemetery.alleys;
+    for (const alley of cemAlleys) {
+      if (!bboxIntersects(alley.coordinates, bSouth, bNorth, bWest, bEast)) continue;
+      const pts = coordsToSvgPoints(alley.coordinates, x, y, z);
+      const outerW = z >= 18 ? 6.5 : z >= 16 ? 4.2 : 2.6;
+      const innerW = z >= 18 ? 4.0 : z >= 16 ? 2.4 : 1.5;
+      if (alley.estPraticable === false) {
         parts.push(
-          `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="${fontSize}" font-weight="600" fill="#14532D" fill-opacity="0.72">${label}</text>`,
+          `<polyline points="${pts}" fill="none" stroke="#FEE2E2" stroke-width="${outerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
+        );
+        parts.push(
+          `<polyline points="${pts}" fill="none" stroke="#DC2626" stroke-width="${innerW}" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round"/>`,
+        );
+      } else {
+        parts.push(
+          `<polyline points="${pts}" fill="none" stroke="#C8C1B2" stroke-width="${outerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
+        );
+        parts.push(
+          `<polyline points="${pts}" fill="none" stroke="#FAF8F3" stroke-width="${innerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
         );
       }
     }
-  }
 
-  // Authentic OpenStreetMap internal cemetery avenues (Grandes allées) + closed obstacle rendering
-  for (const alley of alleys) {
-    if (!bboxIntersects(alley.coordinates, bSouth, bNorth, bWest, bEast)) continue;
-    const pts = coordsToSvgPoints(alley.coordinates, x, y, z);
-    const outerW = z >= 18 ? 6.5 : z >= 16 ? 4.2 : 2.6;
-    const innerW = z >= 18 ? 4.0 : z >= 16 ? 2.4 : 1.5;
-    if (alley.estPraticable === false) {
-      parts.push(
-        `<polyline points="${pts}" fill="none" stroke="#FEE2E2" stroke-width="${outerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
-      );
-      parts.push(
-        `<polyline points="${pts}" fill="none" stroke="#DC2626" stroke-width="${innerW}" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round"/>`,
-      );
-    } else {
-      parts.push(
-        `<polyline points="${pts}" fill="none" stroke="#C8C1B2" stroke-width="${outerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
-      );
-      parts.push(
-        `<polyline points="${pts}" fill="none" stroke="#FAF8F3" stroke-width="${innerW}" stroke-linecap="round" stroke-linejoin="round"/>`,
-      );
-    }
-  }
-
-  // Crisp calibrated landmark markers baked directly at zoom >= 15 for offline readability
-  if (z >= 15) {
-    for (const lm of landmarks) {
-      if (lm.latitude < bSouth || lm.latitude > bNorth || lm.longitude < bWest || lm.longitude > bEast) {
-        continue;
-      }
-      const lx = lngToPixelX(lm.longitude, x, z);
-      const ly = latToPixelY(lm.latitude, y, z);
-      const isClosed = lm.estPraticable === false;
-      const color = isClosed
-        ? '#DC2626'
-        : lm.kind === 'gate'
-          ? '#B45309'
-          : lm.kind === 'mosque'
-            ? '#14532D'
-            : lm.kind === 'water'
-              ? '#0284C7'
-              : lm.kind === 'pedestrian_access'
-                ? '#0F766E'
-                : lm.kind === 'alley'
-                  ? '#059669'
-                  : '#334155';
-      const glyph = isClosed
-        ? '!'
-        : lm.kind === 'gate'
-          ? 'E'
-          : lm.kind === 'mosque'
-            ? 'M'
-            : lm.kind === 'water'
-              ? '•'
-              : lm.kind === 'pedestrian_access'
-                ? 'A'
-                : lm.kind === 'alley'
-                  ? 'L'
-                  : 'P';
-      const r = z >= 17 ? 6.5 : 4;
-      parts.push(
-        `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="${r}" fill="${color}" stroke="#FFFFFF" stroke-width="1.5"/>`,
-      );
-      if (z >= 17) {
+    if (z >= 15) {
+      const cemLandmarks = cemetery.id === 'ain-el-beida' ? landmarks : cemetery.landmarks;
+      for (const lm of cemLandmarks) {
+        if (lm.latitude < bSouth || lm.latitude > bNorth || lm.longitude < bWest || lm.longitude > bEast) {
+          continue;
+        }
+        const lx = lngToPixelX(lm.longitude, x, z);
+        const ly = latToPixelY(lm.latitude, y, z);
+        const isClosed = lm.estPraticable === false;
+        const color = isClosed
+          ? '#DC2626'
+          : lm.kind === 'gate'
+            ? '#B45309'
+            : lm.kind === 'mosque'
+              ? '#14532D'
+              : lm.kind === 'water'
+                ? '#0284C7'
+                : lm.kind === 'pedestrian_access'
+                  ? '#0F766E'
+                  : lm.kind === 'alley'
+                    ? '#059669'
+                    : '#334155';
+        const glyph = isClosed
+          ? '!'
+          : lm.kind === 'gate'
+            ? 'E'
+            : lm.kind === 'mosque'
+              ? 'M'
+              : lm.kind === 'water'
+                ? '•'
+                : lm.kind === 'pedestrian_access'
+                  ? 'A'
+                  : lm.kind === 'alley'
+                    ? 'L'
+                    : 'P';
+        const r = z >= 17 ? 6.5 : 4;
         parts.push(
-          `<text x="${lx.toFixed(1)}" y="${(ly + 0.4).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="7.5" font-weight="700" fill="#FFFFFF">${glyph}</text>`,
+          `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="${r}" fill="${color}" stroke="#FFFFFF" stroke-width="1.5"/>`,
         );
+        if (z >= 17) {
+          parts.push(
+            `<text x="${lx.toFixed(1)}" y="${(ly + 0.4).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="7.5" font-weight="700" fill="#FFFFFF">${glyph}</text>`,
+          );
+        }
       }
     }
   }

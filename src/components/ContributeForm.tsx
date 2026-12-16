@@ -6,10 +6,9 @@ import {
 } from 'lucide-react';
 import {
   ALLEE_OPTIONS,
-  CARRE_OPTIONS,
-  CEMETERY_CENTER,
   REGION_BASE_OPTIONS,
 } from '../data/cemeteryZones.ts';
+import { ORAN_MUSLIM_CEMETERIES } from '../data/oranCemeteries.ts';
 import type { ContributionResultMode, Tombe } from '../types.ts';
 import {
   detectCemeteryLocation,
@@ -32,13 +31,47 @@ import {
 } from './GpsCalibrationPanel.tsx';
 
 interface ContributeFormProps {
+  activeCemeteryId?: string;
+  visibleCemeteryIds?: string[];
   onSuccess: (created: Tombe) => void;
   onViewOnMap: (tombeId: string) => void;
 }
 
-export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) {
+export function ContributeForm({
+  activeCemeteryId,
+  visibleCemeteryIds,
+  onSuccess,
+  onViewOnMap,
+}: ContributeFormProps) {
   const { lang, t, formatZone } = useI18n();
-  const initialDetected = detectCemeteryLocation(CEMETERY_CENTER[0], CEMETERY_CENTER[1]);
+
+  const visibleCemeteries = useMemo(
+    () =>
+      visibleCemeteryIds
+        ? ORAN_MUSLIM_CEMETERIES.filter((c) => visibleCemeteryIds.includes(c.id))
+        : ORAN_MUSLIM_CEMETERIES,
+    [visibleCemeteryIds],
+  );
+
+  const [selectedCemeteryId, setSelectedCemeteryId] = useState<string>(() => {
+    if (activeCemeteryId && visibleCemeteries.some((c) => c.id === activeCemeteryId)) {
+      return activeCemeteryId;
+    }
+    return visibleCemeteries[0]?.id ?? ORAN_MUSLIM_CEMETERIES[0].id;
+  });
+
+  const currentCemetery = useMemo(
+    () => visibleCemeteries.find((c) => c.id === selectedCemeteryId) ?? visibleCemeteries[0] ?? ORAN_MUSLIM_CEMETERIES[0],
+    [visibleCemeteries, selectedCemeteryId],
+  );
+
+  const initialDetected = detectCemeteryLocation(
+    currentCemetery.center[0],
+    currentCemetery.center[1],
+    currentCemetery.zones,
+    currentCemetery.perimeter,
+    currentCemetery.center,
+  );
 
   const [nonIdentifiee, setNonIdentifiee] = useState(false);
   const [identity, setIdentity] = useState<BilingualIdentityValues>(() =>
@@ -51,8 +84,8 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
   const [secteur, setSecteur] = useState<string>(initialDetected.secteur);
   const [allee, setAllee] = useState<string>(initialDetected.allee);
 
-  const [latitude, setLatitude] = useState<number>(CEMETERY_CENTER[0]);
-  const [longitude, setLongitude] = useState<number>(CEMETERY_CENTER[1]);
+  const [latitude, setLatitude] = useState<number>(currentCemetery.center[0]);
+  const [longitude, setLongitude] = useState<number>(currentCemetery.center[1]);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
   const [gpsSnapshot, setGpsSnapshot] = useState<GpsCalibrationSnapshot | null>(null);
 
@@ -132,23 +165,87 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
     };
   }, [activeDuplicateQuery, latitude, longitude, nonIdentifiee]);
 
+  useEffect(() => {
+    if (visibleCemeteries.length === 0) return;
+    if (!visibleCemeteries.some((c) => c.id === selectedCemeteryId)) {
+      const next = visibleCemeteries[0];
+      setSelectedCemeteryId(next.id);
+      const d = detectCemeteryLocation(next.center[0], next.center[1], next.zones, next.perimeter, next.center);
+      setLatitude(next.center[0]);
+      setLongitude(next.center[1]);
+      setGpsAccuracy(null);
+      setCarre(d.carre);
+      setSecteur(d.secteur);
+      setAllee(d.allee);
+    }
+  }, [visibleCemeteries, selectedCemeteryId]);
+
+  useEffect(() => {
+    if (activeCemeteryId && visibleCemeteries.some((c) => c.id === activeCemeteryId) && activeCemeteryId !== selectedCemeteryId) {
+      const next = visibleCemeteries.find((c) => c.id === activeCemeteryId);
+      if (next) {
+        setSelectedCemeteryId(next.id);
+        const d = detectCemeteryLocation(next.center[0], next.center[1], next.zones, next.perimeter, next.center);
+        setLatitude(next.center[0]);
+        setLongitude(next.center[1]);
+        setGpsAccuracy(null);
+        setCarre(d.carre);
+        setSecteur(d.secteur);
+        setAllee(d.allee);
+      }
+    }
+  }, [activeCemeteryId, visibleCemeteries]);
+
   const detectedZone = useMemo(
-    () => detectCemeteryLocation(latitude, longitude),
-    [latitude, longitude],
+    () =>
+      detectCemeteryLocation(
+        latitude,
+        longitude,
+        currentCemetery.zones,
+        currentCemetery.perimeter,
+        currentCemetery.center,
+      ),
+    [latitude, longitude, currentCemetery],
   );
 
-  const applyCoordinatesAndDetectZone = (lat: number, lng: number, accuracy: number | null) => {
+  const currentCarreOptions = useMemo(
+    () => currentCemetery.zones.map((z) => z.name),
+    [currentCemetery],
+  );
+
+  const applyCoordinatesAndDetectZone = (
+    lat: number,
+    lng: number,
+    accuracy: number | null,
+    cemeteryOverride = currentCemetery,
+  ) => {
     setLatitude(lat);
     setLongitude(lng);
     setGpsAccuracy(accuracy);
-    const detected = detectCemeteryLocation(lat, lng);
+    setSubmitError(null);
+    const detected = detectCemeteryLocation(
+      lat,
+      lng,
+      cemeteryOverride.zones,
+      cemeteryOverride.perimeter,
+      cemeteryOverride.center,
+    );
     setCarre(detected.carre);
     setSecteur(detected.secteur);
     setAllee(detected.allee);
   };
 
+  const handleSelectCemeteryChange = (nextId: string) => {
+    const next = visibleCemeteries.find((c) => c.id === nextId);
+    if (!next) return;
+    setSelectedCemeteryId(next.id);
+    applyCoordinatesAndDetectZone(next.center[0], next.center[1], null, next);
+  };
+
   const gpsBlocksSubmit = Boolean(
-    gpsSnapshot && (gpsSnapshot.isCalibrating || gpsSnapshot.accuracy !== null) && !gpsSnapshot.canSubmit,
+    gpsSnapshot &&
+      (gpsSnapshot.isCalibrating || (gpsAccuracy !== null && gpsSnapshot.accuracy !== null)) &&
+      !gpsSnapshot.canSubmit,
   );
 
   const handleSubmit = async (e: FormEvent) => {
@@ -280,6 +377,28 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
     setSubmitError(null);
     setNearbyDuplicateWarning(null);
   };
+
+  if (visibleCemeteries.length === 0) {
+    return (
+      <main className="max-w-3xl mx-auto w-full px-4 sm:px-6 py-12">
+        <div className="bg-white border border-[#E4E2DC] rounded-3xl p-6 sm:p-10 text-center space-y-4 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-[#FEF3C7] text-[#92400E] flex items-center justify-center mx-auto">
+            <MapPin className="w-6 h-6" aria-hidden="true" />
+          </div>
+          <h1 className="font-display text-xl sm:text-2xl font-semibold text-[#18181B]">
+            {lang === 'ar'
+              ? 'الإضافة متوقفة مؤقتًا'
+              : 'Contributions temporairement suspendues'}
+          </h1>
+          <p className="text-sm text-[#52525B] leading-relaxed max-w-xl mx-auto">
+            {lang === 'ar'
+              ? 'لا توجد أي مقبرة مفعّلة للمساهمة حاليًا. يمكن للمشرف إعادة إظهار المقابر من لوحة الإدارة.'
+              : 'Aucun cimetière n’est actuellement affiché pour recevoir de nouvelles fiches. Un administrateur peut réactiver un ou plusieurs cimetières depuis la gestion.'}
+          </p>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="max-w-[1360px] mx-auto w-full px-4 sm:px-6 py-6 sm:py-8 pb-24 md:pb-12">
@@ -428,8 +547,26 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
             {/* Section 2: Emplacement dans le cimetière */}
             <fieldset className="space-y-4">
               <legend className="text-base font-semibold text-[#18181B] pb-2 border-b border-[#EFECE6] w-full">
-                2. Carré et secteur
+                2. {lang === 'ar' ? 'المقبرة والمربع والقطاع' : 'Cimetière, carré et secteur'}
               </legend>
+
+              <div>
+                <label htmlFor="contrib-cemetery" className="block text-xs font-semibold text-[#27272A] mb-1.5">
+                  {lang === 'ar' ? 'المقبرة *' : 'Cimetière *'}
+                </label>
+                <select
+                  id="contrib-cemetery"
+                  value={currentCemetery.id}
+                  onChange={(e) => handleSelectCemeteryChange(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm font-medium text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
+                >
+                  {visibleCemeteries.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {lang === 'ar' ? `${c.nomAr} — ${c.communeAr}` : `${c.nomFr} — ${c.communeFr}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -442,10 +579,10 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
                     onChange={(e) => setCarre(e.target.value)}
                     className="w-full min-h-[44px] px-3 py-2 bg-[#F7F6F2] border border-[#D4D0C5] rounded-xl text-sm text-[#18181B] focus:outline-none focus:bg-white focus:border-[#14532D]"
                   >
-                    {!CARRE_OPTIONS.includes(carre) && (
+                    {!currentCarreOptions.includes(carre) && (
                       <option value={carre}>{formatZone(carre)}</option>
                     )}
-                    {CARRE_OPTIONS.map((c) => (
+                    {currentCarreOptions.map((c) => (
                       <option key={c} value={c}>
                         {formatZone(c)}
                       </option>
@@ -533,6 +670,7 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
               </legend>
 
               <GpsCalibrationPanel
+                active={!submitting && !createdResult}
                 onPositionUpdate={({ latitude: lat, longitude: lng, accuracy }) =>
                   applyCoordinatesAndDetectZone(lat, lng, accuracy)
                 }
@@ -562,8 +700,12 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
                   <div>
                     <span className="font-semibold">
                       {detectedZone.insideCarre
-                        ? 'Périmètre d’Aïn El Beïda détecté'
-                        : 'Périmètre du cimetière (hors carré)'}
+                        ? lang === 'ar'
+                          ? `داخل محيط ${currentCemetery.nomAr}`
+                          : `Périmètre de ${currentCemetery.nomFr} détecté`
+                        : lang === 'ar'
+                          ? 'محيط المقبرة (خارج المربع)'
+                          : 'Périmètre du cimetière (hors carré)'}
                     </span>
                     <span className="text-[#27272A]">
                       {' '}· Zone identifiée : <strong>{formatZone(detectedZone.carre)}</strong> (
@@ -576,19 +718,24 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
-                      Ce point est situé hors du cimetière d&apos;Aïn El Beïda (à{' '}
-                      {formatDistance(detectedZone.distanceToCemeteryMeters)}). Carré le plus proche :{' '}
+                      {lang === 'ar'
+                        ? `هذه النقطة خارج محيط ${currentCemetery.nomAr} (بـ ${formatDistance(detectedZone.distanceToCemeteryMeters)}). أقرب مربع: `
+                        : `Ce point est situé hors de ${currentCemetery.nomFr} (à ${formatDistance(detectedZone.distanceToCemeteryMeters)}). Carré le plus proche : `}
                       <strong>{detectedZone.carre}</strong>.
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() =>
-                      applyCoordinatesAndDetectZone(CEMETERY_CENTER[0], CEMETERY_CENTER[1], null)
+                      applyCoordinatesAndDetectZone(
+                        currentCemetery.center[0],
+                        currentCemetery.center[1],
+                        null,
+                      )
                     }
                     className="font-semibold underline shrink-0 cursor-pointer"
                   >
-                    Recentrer
+                    {lang === 'ar' ? 'إعادة التمركز' : 'Recentrer'}
                   </button>
                 </div>
               )}
@@ -621,6 +768,10 @@ export function ContributeForm({ onSuccess, onViewOnMap }: ContributeFormProps) 
               latitude={latitude}
               longitude={longitude}
               accuracyMeters={gpsAccuracy}
+              cemeteryCenter={currentCemetery.center}
+              cemeteryPerimeter={currentCemetery.perimeter}
+              cemeteryZones={currentCemetery.zones}
+              cemeteryLabel={lang === 'ar' ? currentCemetery.nomAr : currentCemetery.nomFr}
               onChange={(lat, lng) => applyCoordinatesAndDetectZone(lat, lng, null)}
             />
           </div>

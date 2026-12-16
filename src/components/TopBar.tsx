@@ -1,15 +1,16 @@
-import { Info, Languages, MapPin, PlusCircle, ShieldCheck } from 'lucide-react';
+import { Home, Info, Languages, MapPin, PlusCircle, QrCode, ShieldCheck } from 'lucide-react';
 import { useI18n } from '../lib/i18n.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
-export type AppView = 'explorer' | 'contribute' | 'about' | 'admin';
+export type AppView = 'landing' | 'explorer' | 'contribute' | 'about' | 'admin';
 
 interface TopBarProps {
   activeView: AppView;
   onNavigate: (view: AppView) => void;
+  onOpenQr?: () => void;
 }
 
-export function TopBar({ activeView, onNavigate }: TopBarProps) {
+export function TopBar({ activeView, onNavigate, onOpenQr }: TopBarProps) {
   const { lang, toggleLang, t } = useI18n();
 
   return (
@@ -19,7 +20,7 @@ export function TopBar({ activeView, onNavigate }: TopBarProps) {
           {/* Zone 1: Single-line brand wordmark */}
           <button
             type="button"
-            onClick={() => onNavigate('explorer')}
+            onClick={() => onNavigate('landing')}
             className="font-display text-base sm:text-lg md:text-xl font-semibold tracking-tight text-[#18181B] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D] cursor-pointer"
           >
             {t('appName')}
@@ -30,6 +31,17 @@ export function TopBar({ activeView, onNavigate }: TopBarProps) {
             aria-label="Navigation principale"
             className="hidden md:flex items-center gap-6 text-sm font-medium"
           >
+            <button
+              type="button"
+              onClick={() => onNavigate('landing')}
+              className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
+                activeView === 'landing'
+                  ? 'text-[#14532D] border-[#14532D] font-semibold'
+                  : 'text-[#52525B] border-transparent hover:text-[#18181B]'
+              }`}
+            >
+              {t('navLanding')}
+            </button>
             <button
               type="button"
               onClick={() => onNavigate('explorer')}
@@ -89,6 +101,19 @@ export function TopBar({ activeView, onNavigate }: TopBarProps) {
               <span>{lang === 'fr' ? 'العربية' : 'FR'}</span>
             </button>
 
+            {onOpenQr && (
+              <button
+                type="button"
+                onClick={onOpenQr}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-[#D4D0C5] bg-white hover:bg-[#F7F6F2] text-xs font-semibold text-[#18181B] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                aria-label={lang === 'ar' ? 'رمز QR للتطبيق' : 'QR Code de l’application'}
+                title={lang === 'ar' ? 'رمز QR للتطبيق' : 'QR Code de l’application'}
+              >
+                <QrCode className="w-3.5 h-3.5 text-[#14532D]" aria-hidden="true" />
+                <span className="hidden sm:inline">QR</span>
+              </button>
+            )}
+
             <PWAInstallButton />
 
             <button
@@ -105,8 +130,18 @@ export function TopBar({ activeView, onNavigate }: TopBarProps) {
       {/* Mobile bottom thumb navigation bar */}
       <nav
         aria-label="Navigation mobile"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-[#E4E2DC] grid grid-cols-4 h-15"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-[#E4E2DC] grid grid-cols-5 h-15"
       >
+        <button
+          type="button"
+          onClick={() => onNavigate('landing')}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] text-[11px] font-medium transition-colors cursor-pointer ${
+            activeView === 'landing' ? 'text-[#14532D] font-semibold' : 'text-[#52525B]'
+          }`}
+        >
+          <Home className="w-5 h-5" aria-hidden="true" />
+          <span className="whitespace-nowrap">{t('navLandingShort')}</span>
+        </button>
         <button
           type="button"
           onClick={() => onNavigate('explorer')}

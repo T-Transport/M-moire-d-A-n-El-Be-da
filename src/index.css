@@ -122,6 +122,13 @@
   border: none;
 }
 
+.cemetery-night-mode .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(0.85) contrast(1.4);
+}
+.cemetery-night-mode {
+  background-color: #09090b !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     scroll-behavior: auto !important;
