@@ -22,12 +22,12 @@ jobs:
           npm run build
 
       - name: Envoyer dist/ vers Plesk ICOSNET
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        uses: appleboy/scp-action@v0.1.7
         with:
-          server: 197.140.11.9
+          host: 197.140.11.9
           username: geocimet
           password: ${{ secrets.FTP_PASSWORD }}
-          local-dir: ./dist/
-          server-dir: /httpdocs/
-          protocol: ftps
-          security: loose
+          port: 22
+          source: "dist/*"
+          target: "/httpdocs/"
+          strip_components: 1
