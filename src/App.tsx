@@ -221,7 +221,8 @@ export default function App() {
       setSearchTotalMatches(allMatches.length);
       setSearchTruncated(allMatches.length > 1000);
       mergeIntoDeviceCache(rows);
-    } catch {
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message.trim() : '';
       // Offline PWA fallback: search phonetically across device cache + saved proches (OR nom / nom_conjoint)
       const offlinePoolMap = new Map<string, Tombe>();
       readSavedProches().forEach((item) => offlinePoolMap.set(item.id, item));
@@ -251,8 +252,12 @@ export default function App() {
       } else {
         setError(
           lang === 'ar'
-            ? 'تعذر الاتصال بالخادم، يتم عرض النتائج المحفوظة محليًا.'
-            : 'Connexion indisponible — affichage des résultats en cache local.',
+            ? reason
+              ? `تعذر الاتصال بالخادم، يتم عرض النتائج المحفوظة محليًا (${reason}).`
+              : 'تعذر الاتصال بالخادم، يتم عرض النتائج المحفوظة محليًا.'
+            : reason
+              ? `Connexion indisponible — affichage des résultats en cache local. Détail : ${reason}`
+              : 'Connexion indisponible — affichage des résultats en cache local.',
         );
       }
     } finally {

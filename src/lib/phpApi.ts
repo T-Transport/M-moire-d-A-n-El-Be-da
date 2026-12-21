@@ -270,20 +270,74 @@ export function mapRowToAdminAccount(row: Record<string, unknown>): AdminAccount
   };
 }
 
-export function mapRowToTrashedTombe(row: Record<string, unknown>): TrashedTombe {
-  const rawTombe = row.tombe;
-  const parsedTombe =
-    typeof rawTombe === 'string'
-      ? (JSON.parse(rawTombe) as Tombe)
-      : (rawTombe as Tombe);
+function safeParseTombeJson(raw: unknown, fallbackId: string): Tombe | null {
+  if (raw == null) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Tombe;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Tombe;
+      }
+    } catch {
+      // Malformed JSON stored in DB — return safe fallback below
+    }
+    return {
+      id: fallbackId,
+      nom: 'Fiche corrompue',
+      prenom: trimmed.slice(0, 60),
+      dateNaissance: null,
+      dateDeces: null,
+      carre: '—',
+      regionCarre: '—',
+      latitude: 35.6612,
+      longitude: -0.6592,
+      photoUrl: null,
+      notes: null,
+      statut: 'non_identifiee',
+      dateAjout: new Date().toISOString(),
+    };
+  }
+  return null;
+}
 
-  const rawSnapshot = row.original_primary_snapshot;
+export function mapRowToTrashedTombe(row: Record<string, unknown>): TrashedTombe {
+  const rowId = String(row.id ?? '');
+  const parsedTombe = safeParseTombeJson(row.tombe, rowId) ?? {
+    id: rowId,
+    nom: 'Fiche indisponible',
+    prenom: '',
+    dateNaissance: null,
+    dateDeces: null,
+    carre: '—',
+    regionCarre: '—',
+    latitude: 35.6612,
+    longitude: -0.6592,
+    photoUrl: null,
+    notes: null,
+    statut: 'non_identifiee',
+    dateAjout: new Date().toISOString(),
+  };
+
   const parsedSnapshot =
-    rawSnapshot == null
+    row.original_primary_snapshot == null
       ? null
-      : typeof rawSnapshot === 'string'
-        ? (JSON.parse(rawSnapshot) as Tombe)
-        : (rawSnapshot as Tombe);
+      : typeof row.original_primary_snapshot === 'object' && !Array.isArray(row.original_primary_snapshot)
+        ? (row.original_primary_snapshot as Tombe)
+        : typeof row.original_primary_snapshot === 'string'
+          ? (() => {
+              try {
+                const p = JSON.parse(row.original_primary_snapshot as string);
+                return p && typeof p === 'object' && !Array.isArray(p) ? (p as Tombe) : null;
+              } catch {
+                return null;
+              }
+            })()
+          : null;
 
   const reasonRaw = String(row.reason ?? 'suppression');
   const reason: TrashReason =
@@ -292,7 +346,7 @@ export function mapRowToTrashedTombe(row: Record<string, unknown>): TrashedTombe
       : 'suppression';
 
   return {
-    id: String(row.id ?? ''),
+    id: rowId,
     tombe: parsedTombe,
     deletedAt: String(row.deleted_at ?? new Date().toISOString()),
     expiresAt: String(row.expires_at ?? new Date(Date.now() + 30 * 86400_000).toISOString()),
@@ -343,7 +397,7 @@ export async function uploadImageToPhp(file: File): Promise<string> {
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, "Échec de l'envoi de la photo."));
   }
-  const data = (await res.json()) as { url?: string };
+  const data = await parseJsonResponse<{ url?: string }>(res, "Réponse d'upload invalide.");
   if (!data.url) {
     throw new Error("Réponse d'upload invalide.");
   }
@@ -598,7 +652,9 @@ export async function createPublicTombe(
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, "Impossible d'enregistrer la fiche."));
   }
-  const created = mapRowToTombe((await res.json()) as Record<string, unknown>);
+  const created = mapRowToTombe(
+    await parseJsonResponse<Record<string, unknown>>(res, "Impossible d'enregistrer la fiche."),
+  );
   const isUpdate = Boolean(mapped.cible_tombe_id);
   const mode = asAdmin
     ? isUpdate
@@ -656,7 +712,9 @@ export async function submitAdminMessage(payload: {
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, 'Impossible d’envoyer votre message.'));
   }
-  return mapRowToAdminMessage((await res.json()) as Record<string, unknown>);
+  return mapRowToAdminMessage(
+    await parseJsonResponse<Record<string, unknown>>(res, 'Impossible d’envoyer votre message.'),
+  );
 }
 
 export async function fetchDiagnostic(): Promise<SystemDiagnosticResult> {
@@ -723,7 +781,9 @@ export async function adminPatchTombe(
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, 'Impossible de modifier la fiche.'));
   }
-  return mapRowToTombe((await res.json()) as Record<string, unknown>);
+  return mapRowToTombe(
+    await parseJsonResponse<Record<string, unknown>>(res, 'Impossible de modifier la fiche.'),
+  );
 }
 
 export async function adminApproveTombeUpdate(proposalId: string): Promise<Tombe> {
@@ -794,6 +854,9 @@ export async function adminSoftDeleteTombe(
 
 export async function adminRestoreTrashedTombe(entry: TrashedTombe): Promise<Tombe> {
   const t = entry.tombe;
+  if (t.nom === 'Fiche corrompue' || t.nom === 'Fiche indisponible') {
+    throw new Error('Cette entrée corrompue ne peut pas être restaurée — supprimez-la définitivement.');
+  }
   const payload = mapTombePatchToPayload(t);
   payload.id = t.id;
   const createRes = await authFetch(phpTableUrl('tombes'), {
@@ -803,7 +866,9 @@ export async function adminRestoreTrashedTombe(entry: TrashedTombe): Promise<Tom
   if (!createRes.ok) {
     throw new Error(await parseErrorMessage(createRes, 'Impossible de restaurer la fiche.'));
   }
-  const restored = mapRowToTombe((await createRes.json()) as Record<string, unknown>);
+  const restored = mapRowToTombe(
+    await parseJsonResponse<Record<string, unknown>>(createRes, 'Impossible de restaurer la fiche.'),
+  );
 
   if (entry.mergedIntoId && entry.originalPrimarySnapshot) {
     try {
@@ -906,7 +971,9 @@ export async function adminUpsertLandmark(lm: CemeteryLandmark): Promise<Cemeter
     body: JSON.stringify(payload),
   });
   if (patchRes.ok) {
-    return mapRowToLandmark((await patchRes.json()) as Record<string, unknown>);
+    return mapRowToLandmark(
+      await parseJsonResponse<Record<string, unknown>>(patchRes, "Impossible d'enregistrer le repère."),
+    );
   }
   const postRes = await authFetch(phpTableUrl('landmarks'), {
     method: 'POST',
@@ -915,7 +982,9 @@ export async function adminUpsertLandmark(lm: CemeteryLandmark): Promise<Cemeter
   if (!postRes.ok) {
     throw new Error(await parseErrorMessage(postRes, "Impossible d'enregistrer le repère."));
   }
-  return mapRowToLandmark((await postRes.json()) as Record<string, unknown>);
+  return mapRowToLandmark(
+    await parseJsonResponse<Record<string, unknown>>(postRes, "Impossible d'enregistrer le repère."),
+  );
 }
 
 export async function adminToggleAlleyStatus(alley: CemeteryAlley, estPraticable: boolean): Promise<void> {
@@ -950,11 +1019,13 @@ export async function adminToggleAlleyStatus(alley: CemeteryAlley, estPraticable
 
 export async function adminResetLandmarksToDefault(): Promise<void> {
   const res = await authFetch(phpTableUrl('landmarks', { limit: 500 }));
-  if (res.ok) {
+  if (res.ok && (res.headers.get('content-type') || '').toLowerCase().includes('json')) {
     const existing = (await res.json()) as Array<Record<string, unknown>>;
-    for (const row of existing) {
-      if (row.id) {
-        await authFetch(phpTableUrl('landmarks', { id: String(row.id) }), { method: 'DELETE' });
+    if (Array.isArray(existing)) {
+      for (const row of existing) {
+        if (row.id) {
+          await authFetch(phpTableUrl('landmarks', { id: String(row.id) }), { method: 'DELETE' });
+        }
       }
     }
   }

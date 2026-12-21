@@ -290,39 +290,57 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         totalLocalRecords: tombesList.length,
       });
 
+      setCemeteries(cemList);
+
       if (messagesRes.ok) {
-        const msgRows = (await messagesRes.json()) as Array<Record<string, unknown>>;
-        setMessages(Array.isArray(msgRows) ? msgRows.map(mapRowToAdminMessage) : []);
+        try {
+          const msgRows = (await messagesRes.json()) as Array<Record<string, unknown>>;
+          setMessages(Array.isArray(msgRows) ? msgRows.map(mapRowToAdminMessage) : []);
+        } catch {
+          setMessages([]);
+        }
       }
       if (adminsRes.ok) {
-        const admRows = (await adminsRes.json()) as Array<Record<string, unknown>>;
-        const dbAdmins = Array.isArray(admRows) ? admRows.map(mapRowToAdminAccount) : [];
-        const hasOwner = dbAdmins.some((a) => a.email === PRIMARY_OWNER_EMAIL.toLowerCase());
-        setAdminAccounts(
-          hasOwner
-            ? dbAdmins
-            : [
-                {
-                  id: 'owner',
-                  email: PRIMARY_OWNER_EMAIL,
-                  nom: 'Administrateur principal',
-                  role: 'owner',
-                  source: 'owner',
-                  removable: false,
-                  addedBy: null,
-                  dateAjout: null,
-                },
-                ...dbAdmins,
-              ],
-        );
+        try {
+          const admRows = (await adminsRes.json()) as Array<Record<string, unknown>>;
+          const dbAdmins = Array.isArray(admRows) ? admRows.map(mapRowToAdminAccount) : [];
+          const hasOwner = dbAdmins.some((a) => a.email === PRIMARY_OWNER_EMAIL.toLowerCase());
+          setAdminAccounts(
+            hasOwner
+              ? dbAdmins
+              : [
+                  {
+                    id: 'owner',
+                    email: PRIMARY_OWNER_EMAIL,
+                    nom: 'Administrateur principal',
+                    role: 'owner',
+                    source: 'owner',
+                    removable: false,
+                    addedBy: null,
+                    dateAjout: null,
+                  },
+                  ...dbAdmins,
+                ],
+          );
+        } catch {
+          // keep previous admin list
+        }
       }
       if (trashRes.ok) {
-        const trashRows = (await trashRes.json()) as Array<Record<string, unknown>>;
-        setTrashedTombes(Array.isArray(trashRows) ? trashRows.map(mapRowToTrashedTombe) : []);
+        try {
+          const trashRows = (await trashRes.json()) as Array<Record<string, unknown>>;
+          setTrashedTombes(Array.isArray(trashRows) ? trashRows.map(mapRowToTrashedTombe) : []);
+        } catch {
+          setTrashedTombes([]);
+        }
       }
       if (auditRes.ok) {
-        const auditRows = (await auditRes.json()) as Array<Record<string, unknown>>;
-        setAuditLogs(Array.isArray(auditRows) ? auditRows.map(mapRowToAuditEntry) : []);
+        try {
+          const auditRows = (await auditRes.json()) as Array<Record<string, unknown>>;
+          setAuditLogs(Array.isArray(auditRows) ? auditRows.map(mapRowToAuditEntry) : []);
+        } catch {
+          setAuditLogs([]);
+        }
       }
       setBotStatus({
         enabled: false,
@@ -338,7 +356,6 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         recordsSynced: tombesList.length,
         heartbeatWritten: false,
       });
-      setCemeteries(cemList);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erreur de connexion au serveur.';
       setAdminStatus((prev) => (prev === 'authorized' ? 'authorized' : 'forbidden'));
@@ -811,8 +828,11 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
           added_by: user?.email ?? 'admin',
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Ajout impossible.');
+      if (!data || typeof data !== 'object' || !('email' in data)) {
+        throw new Error("Réponse invalide de l'API PHP lors de l'ajout.");
+      }
       setAdminAccounts((prev) => [...prev, mapRowToAdminAccount(data as Record<string, unknown>)]);
       await logAdminAudit({
         action: 'admin_ajoute',
@@ -1120,13 +1140,13 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
             <div>
               <p className="font-semibold text-[#18181B]">
                 {syncStatus.mode === 'supabase'
-                  ? 'Base Supabase connectée · Sauvegarde locale automatique active'
-                  : 'Sauvegarde de secours automatique active (Supabase non connecté ou en attente)'}
+                  ? 'Base MySQL (geocimet_db) connectée · API PHP PDO active'
+                  : 'Sauvegarde de secours automatique active (MySQL non connecté ou en attente)'}
               </p>
               <p className="text-[#52525B] mt-0.5 tabular-nums">
-                {syncStatus.totalLocalRecords} fiches sauvegardées localement
+                {syncStatus.totalLocalRecords} fiches chargées depuis MySQL
                 {syncStatus.pendingLocalSyncCount > 0
-                  ? ` · ${syncStatus.pendingLocalSyncCount} en attente de synchronisation vers Supabase`
+                  ? ` · ${syncStatus.pendingLocalSyncCount} en attente de synchronisation vers MySQL`
                   : ''}
                 {syncStatus.lastBackupAt
                   ? ` · Dernière sauvegarde : ${new Date(syncStatus.lastBackupAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
@@ -1157,7 +1177,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         </div>
       )}
 
-      {/* Supabase Test & Verification Card */}
+      {/* MySQL Test & Verification Card */}
       <div className="bg-white border border-[#E4E2DC] rounded-xl px-4 py-3.5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -1166,10 +1186,10 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
             </div>
             <div>
               <p className="text-xs font-semibold text-[#18181B]">
-                Test &amp; Vérification de la synchronisation Supabase
+                Test &amp; Vérification de la connexion MySQL
               </p>
               <p className="text-[11px] text-[#52525B]">
-                Vérifiez instantanément la liaison réseau et la réactivité de la base de données PostgreSQL.
+                Vérifiez instantanément la liaison réseau et la réactivité de la base de données MySQL (PHP PDO).
               </p>
             </div>
           </div>
@@ -1180,7 +1200,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
             className="min-h-[38px] px-4 py-1.5 bg-[#14532D] hover:bg-[#166534] text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${testingSync ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{testingSync ? 'Test en cours…' : 'Tester la connexion Supabase'}</span>
+            <span>{testingSync ? 'Test en cours…' : 'Tester la connexion MySQL'}</span>
           </button>
         </div>
 
@@ -1198,7 +1218,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         )}
       </div>
 
-      {/* 24h Automatic Anti-Pause Supabase Bot Strip */}
+      {/* MySQL Health Status Strip */}
       {botStatus && (
         <div className="bg-white border border-[#E4E2DC] rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start sm:items-center gap-2.5 text-xs">
@@ -1207,14 +1227,10 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
             </div>
             <div>
               <p className="font-semibold text-[#18181B]">
-                Bot automatique 24h (Anti-pause Supabase) · Actif ({botStatus.totalRuns} cycle
-                {botStatus.totalRuns > 1 ? 's' : ''})
+                Vérification de santé MySQL (Plesk — aucune mise en veille)
               </p>
               <p className="text-[#52525B] mt-0.5 tabular-nums">
                 {botStatus.lastMessage}
-                {botStatus.nextRunAt
-                  ? ` · Prochain passage : ${new Date(botStatus.nextRunAt).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`
-                  : ''}
               </p>
             </div>
           </div>
@@ -1226,7 +1242,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
             className="min-h-[38px] px-3.5 py-1.5 bg-[#14532D] hover:bg-[#166534] text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
             <Bot className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{runningBot ? 'Cycle en cours…' : 'Lancer le bot 24h'}</span>
+            <span>{runningBot ? 'Vérification…' : 'Vérifier MySQL'}</span>
           </button>
         </div>
       )}
@@ -1544,10 +1560,19 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
             ) : (
               <div className="bg-white border border-[#E4E2DC] rounded-2xl overflow-hidden divide-y divide-[#EFECE6]">
                 {trashedTombes.map((item) => {
-                  const daysLeft = Math.max(
-                    1,
-                    Math.ceil((Date.parse(item.expiresAt) - Date.now()) / (24 * 60 * 60 * 1000)),
-                  );
+                  const expiresMs = Date.parse(item.expiresAt);
+                  const daysLeft = Number.isFinite(expiresMs)
+                    ? Math.max(1, Math.ceil((expiresMs - Date.now()) / (24 * 60 * 60 * 1000)))
+                    : null;
+                  const deletedMs = Date.parse(item.deletedAt);
+                  const deletedLabel = Number.isFinite(deletedMs)
+                    ? new Date(deletedMs).toLocaleString('fr-FR', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })
+                    : 'date inconnue';
+                  const isCorrupted =
+                    item.tombe.nom === 'Fiche corrompue' || item.tombe.nom === 'Fiche indisponible';
                   const reasonText =
                     item.reason === 'fusion'
                       ? 'Fusion de doublon (annulable)'
@@ -1563,15 +1588,19 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-semibold text-[#18181B]">
+                          <h3 className={`text-sm font-semibold ${isCorrupted ? 'text-[#991B1B]' : 'text-[#18181B]'}`}>
                             {item.tombe.nom} {item.tombe.prenom}
                           </h3>
                           <span className="text-[#D4D0C5]" aria-hidden="true">·</span>
                           <span className="text-xs font-medium text-[#92400E]">{reasonText}</span>
-                          <span className="text-[#D4D0C5]" aria-hidden="true">·</span>
-                          <span className="text-xs text-[#52525B] tabular-nums">
-                            Expire dans {daysLeft} j
-                          </span>
+                          {daysLeft !== null && (
+                            <>
+                              <span className="text-[#D4D0C5]" aria-hidden="true">·</span>
+                              <span className="text-xs text-[#52525B] tabular-nums">
+                                Expire dans {daysLeft} j
+                              </span>
+                            </>
+                          )}
                         </div>
                         <p className="text-xs text-[#52525B] tabular-nums">
                           {item.tombe.carre} · {item.tombe.regionCarre}
@@ -1580,12 +1609,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
                             : ''}
                         </p>
                         <p className="text-[11px] text-[#71717A] tabular-nums">
-                          Placé en corbeille le{' '}
-                          {new Date(item.deletedAt).toLocaleString('fr-FR', {
-                            dateStyle: 'medium',
-                            timeStyle: 'short',
-                          })}{' '}
-                          par {item.deletedBy}
+                          Placé en corbeille le {deletedLabel} par {item.deletedBy || 'admin'}
                         </p>
                       </div>
 
