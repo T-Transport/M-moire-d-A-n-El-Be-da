@@ -15,7 +15,18 @@ let loadedFromStorage = false;
 
 interface SupabaseCimetiereRow {
   id: string;
+  nom_fr?: string | null;
+  actif?: boolean | null;
   statut?: string | null;
+}
+
+function normalizeCemeteryName(value: string | null | undefined): string {
+  return (value ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`]/g, "'")
+    .trim();
 }
 
 async function persistVisibilityToDisk(): Promise<void> {
@@ -56,7 +67,7 @@ async function fetchSupabaseVisibility(): Promise<Record<string, boolean> | null
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
   try {
-    const res = await fetch(`${cfg.url}/rest/v1/cimetieres?select=id,statut`, {
+    const res = await fetch(`${cfg.url}/rest/v1/cimetieres?select=id,nom_fr,actif`, {
       method: 'GET',
       headers,
       signal: controller.signal,
@@ -66,8 +77,21 @@ async function fetchSupabaseVisibility(): Promise<Record<string, boolean> | null
     if (!Array.isArray(rows) || rows.length === 0) return null;
     const map: Record<string, boolean> = {};
     for (const row of rows) {
-      if (row && typeof row.id === 'string') {
-        map[row.id] = row.statut !== 'cache' && row.statut !== 'inactif' && row.statut !== 'masque';
+      if (!row) continue;
+      const isVisible =
+        typeof row.actif === 'boolean'
+          ? row.actif
+          : row.statut !== 'cache' && row.statut !== 'inactif' && row.statut !== 'masque';
+      const byId = ORAN_MUSLIM_CEMETERIES.find((c) => c.id === row.id);
+      const byName =
+        !byId && row.nom_fr
+          ? ORAN_MUSLIM_CEMETERIES.find(
+              (c) => normalizeCemeteryName(c.nomFr) === normalizeCemeteryName(row.nom_fr),
+            )
+          : undefined;
+      const matched = byId ?? byName;
+      if (matched) {
+        map[matched.id] = isVisible;
       }
     }
     return map;
@@ -85,30 +109,59 @@ async function upsertSupabaseCemeteryVisibility(
   const cfg = getSupabaseRestConfig();
   if (!cfg) return;
   const headers = buildSupabaseRestHeaders(cfg.secretKey, {
-    Prefer: 'resolution=merge-duplicates,return=minimal',
+    Prefer: 'return=minimal',
   });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
   try {
-    await fetch(`${cfg.url}/rest/v1/cimetieres?on_conflict=id`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        id: cem.id,
-        nom_fr: cem.nomFr,
-        nom_ar: cem.nomAr,
-        commune_fr: cem.communeFr,
-        commune_ar: cem.communeAr,
-        wilaya_code: cem.wilayaCode,
-        latitude: cem.center[0],
-        longitude: cem.center[1],
-        zoom_defaut: cem.defaultZoom,
-        statut: visible ? 'actif' : 'cache',
-      }),
-      signal: controller.signal,
-    });
+    // Find existing row in Supabase by nom_fr (table uses UUID id)
+    const findRes = await fetch(
+      `${cfg.url}/rest/v1/cimetieres?select=id&nom_fr=eq.${encodeURIComponent(cem.nomFr)}&limit=1`,
+      {
+        method: 'GET',
+        headers: buildSupabaseRestHeaders(cfg.secretKey),
+        signal: controller.signal,
+      },
+    );
+    const existingRows = findRes.ok
+      ? ((await findRes.json().catch(() => [])) as Array<{ id: string }>)
+      : [];
+
+    if (Array.isArray(existingRows) && existingRows.length > 0 && existingRows[0]?.id) {
+      await fetch(
+        `${cfg.url}/rest/v1/cimetieres?id=eq.${encodeURIComponent(existingRows[0].id)}`,
+        {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            actif: visible,
+            latitude: cem.center[0],
+            longitude: cem.center[1],
+            zoom_defaut: cem.defaultZoom,
+          }),
+          signal: controller.signal,
+        },
+      );
+    } else {
+      await fetch(`${cfg.url}/rest/v1/cimetieres`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          wilaya_code: cem.wilayaCode,
+          nom_fr: cem.nomFr,
+          nom_ar: cem.nomAr,
+          commune_fr: cem.communeFr,
+          commune_ar: cem.communeAr,
+          latitude: cem.center[0],
+          longitude: cem.center[1],
+          zoom_defaut: cem.defaultZoom,
+          actif: visible,
+        }),
+        signal: controller.signal,
+      });
+    }
   } catch {
-    // Non-fatal if Supabase cimetieres table is not provisioned yet; local JSON stays authoritative
+    // Non-fatal; local JSON remains authoritative fallback
   } finally {
     clearTimeout(timer);
   }

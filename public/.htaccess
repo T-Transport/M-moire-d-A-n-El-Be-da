@@ -1,0 +1,45 @@
+# Déploiement Plesk (/httpdocs) — React SPA + API PHP + Uploads
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteBase /
+
+    # Transmettre l'en-tête Authorization Bearer à PHP
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # Ne pas réécrire les appels API ni les images uploadées
+    RewriteRule ^api(/|$) - [L]
+    RewriteRule ^uploads(/|$) - [L]
+
+    # Servir les fichiers et dossiers statiques existants
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # Fallback SPA vers index.html
+    RewriteRule ^ index.html [L]
+</IfModule>
+
+# Types MIME utiles pour PWA / polices / SVG
+<IfModule mod_mime.c>
+    AddType application/manifest+json .webmanifest
+    AddType image/svg+xml .svg .svgz
+    AddType font/woff2 .woff2
+</IfModule>
+
+# En-têtes de sécurité de base
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>
+
+# Empêcher le cache agressif du Service Worker
+<FilesMatch "^(sw\.js|registerSW\.js|index\.html)$">
+    <IfModule mod_headers.c>
+        Header set Cache-Control "no-cache, no-store, must-revalidate"
+    </IfModule>
+</FilesMatch>
+
+Options -Indexes

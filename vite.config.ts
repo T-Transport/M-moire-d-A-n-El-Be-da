@@ -55,7 +55,7 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -86,13 +86,13 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/api\/tiles\/\d+\/\d+\/\d+\.svg$/i,
+              urlPattern: /^https:\/\/[a-c]\.tile\.openstreetmap\.org\/\d+\/\d+\/\d+\.png$/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'cemetery-map-tiles',
                 expiration: {
-                  maxEntries: 2000,
-                  maxAgeSeconds: 60 * 60 * 24 * 60,
+                  maxEntries: 600,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
@@ -100,7 +100,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/api\/tombes(\?.*)?$/i,
+              urlPattern: /\/api\/index\.php\?.*table=(tombes|cimetieres|wilayas|landmarks)/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'cemetery-api-cache',

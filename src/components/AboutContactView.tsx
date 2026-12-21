@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { AdminMessageMotif, ConfirmationNotice, Tombe } from '../types.ts';
 import { useI18n } from '../lib/i18n.tsx';
+import { submitAdminMessage } from '../lib/phpApi.ts';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -83,25 +84,14 @@ export function AboutContactView({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          motif,
-          nomDemandeur: nomDemandeur.trim(),
-          contact: contact.trim() || null,
-          tombeId: tombeId && UUID_REGEX.test(tombeId) ? tombeId : null,
-          tombeLabel: tombeLabel.trim() || null,
-          message: message.trim(),
-        }),
+      await submitAdminMessage({
+        motif,
+        nomDemandeur: nomDemandeur.trim(),
+        contact: contact.trim() || null,
+        tombeId: tombeId && UUID_REGEX.test(tombeId) ? tombeId : null,
+        tombeLabel: tombeLabel.trim() || null,
+        message: message.trim(),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(
-          data.error ||
-            (isAr ? 'تعذر إرسال رسالتك حاليًا.' : 'Impossible d’envoyer votre message.'),
-        );
-      }
 
       setSubmittedSuccess(true);
       setNomDemandeur('');

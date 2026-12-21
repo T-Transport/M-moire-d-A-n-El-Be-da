@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { MapPin, Search, PlusCircle, Heart, ShieldCheck, Compass, Sparkles, QrCode } from 'lucide-react';
 import { useI18n } from '../lib/i18n.tsx';
 import { ORAN_MUSLIM_CEMETERIES } from '../data/oranCemeteries.ts';
+import { fetchCemeteries, fetchWilayas } from '../lib/phpApi.ts';
 import type { AppView } from './TopBar.tsx';
 
 interface CimetiereItem {
@@ -56,18 +57,16 @@ export function LandingView({
   const [selectedCemeteryId, setSelectedCemeteryId] = useState('ain-el-beida');
   const [selectedWilayaCode, setSelectedWilayaCode] = useState('31');
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [loadingCemeteries, setLoadingCemeteries] = useState(false);
 
   const visibleKey = visibleCemeteryIds?.join(',') ?? '';
 
   useEffect(() => {
-    Promise.all([
-      fetch('/api/cimetieres').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/wilayas').then((r) => (r.ok ? r.json() : null)),
-    ])
-      .then(([cemRes, wilRes]) => {
-        if (cemRes?.cimetieres) setCimetieres(cemRes.cimetieres);
-        if (wilRes?.wilayas) setWilayas(wilRes.wilayas);
+    Promise.all([fetchCemeteries(), fetchWilayas()])
+      .then(([cemList, wilList]) => {
+        if (cemList.length > 0) setCimetieres(cemList.filter((c) => c.visible));
+        if (wilList.length > 0) setWilayas(wilList);
       })
       .catch(() => {
         // fallback defaults
@@ -97,8 +96,17 @@ export function LandingView({
 
   const handleWilayaSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchQuery.trim()) return;
-    onSearchByWilaya(selectedWilayaCode, searchQuery.trim());
+    const cleaned = searchQuery.trim();
+    if (cleaned.length < 2) {
+      setSearchError(
+        lang === 'ar'
+          ? 'يرجى إدخال حرفين على الأقل للبحث.'
+          : 'Veuillez saisir au moins 2 caractères pour rechercher.',
+      );
+      return;
+    }
+    setSearchError(null);
+    onSearchByWilaya(selectedWilayaCode, cleaned);
     onNavigate('explorer');
   };
 
@@ -242,10 +250,16 @@ export function LandingView({
                     id="landing-search-input"
                     type="text"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      if (searchError) setSearchError(null);
+                    }}
                     placeholder={lang === 'ar' ? 'مثال: بن علي أو BENALI' : 'Ex. BENALI ou بن علي'}
                     className="w-full px-4 py-3 rounded-xl border border-[#D4D0C5] bg-white text-sm text-[#18181B] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
                   />
+                  {searchError && (
+                    <p className="mt-1.5 text-xs font-medium text-[#991B1B]">{searchError}</p>
+                  )}
                 </div>
 
                 <button

@@ -4,7 +4,22 @@ export interface SupabaseRestConfig {
   publishableKey: string;
 }
 
+let supabaseDisabledForSession = false;
+
+export function disableSupabaseForSession(reason?: string): void {
+  if (!supabaseDisabledForSession && reason) {
+    console.warn(`[Supabase legacy désactivé] ${reason}`);
+  }
+  supabaseDisabledForSession = true;
+}
+
 export function getSupabaseRestConfig(): SupabaseRestConfig | null {
+  // Legacy Supabase REST mode is disabled by default after migrating to Plesk PHP 8.2 + MySQL.
+  // Set ENABLE_SUPABASE_LEGACY=true only if you explicitly want Node.js to talk to Supabase.
+  if (supabaseDisabledForSession || process.env.ENABLE_SUPABASE_LEGACY !== 'true') {
+    return null;
+  }
+
   const rawUrl = (
     process.env.SUPABASE_URL ||
     process.env.VITE_SUPABASE_URL ||

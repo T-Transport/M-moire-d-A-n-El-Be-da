@@ -32,6 +32,7 @@ import {
 } from '../lib/geo.ts';
 import { getBilingualDisplayParts, hasArabicScript } from '../lib/phonetic.ts';
 import { enqueueOfflineContribution } from '../lib/offlineQueue.ts';
+import { createPublicTombe, submitSignalement } from '../lib/phpApi.ts';
 import {
   BilingualIdentityFields,
   buildBilingualPayload,
@@ -118,23 +119,20 @@ export function DeceasedDetailCard({
   const [reportComment, setReportComment] = useState('');
   const [reportSubmitting, setReportSubmitting] = useState(false);
   const [reportSuccess, setReportSuccess] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
 
   const handleReportSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setReportSubmitting(true);
+    setReportError(null);
     try {
       const primaryName = `${bilingualParts.primaryLine.prenom} ${bilingualParts.primaryLine.nom}`.trim();
-      const res = await fetch('/api/signalements', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tombeId: tombe.id,
-          tombeLabel: `${primaryName} (${tombe.carre})`,
-          motif: reportMotif,
-          commentaire: reportComment.trim() || null,
-        }),
+      await submitSignalement({
+        tombeId: tombe.id,
+        tombeLabel: `${primaryName} (${tombe.carre})`,
+        motif: reportMotif,
+        commentaire: reportComment.trim() || null,
       });
-      if (!res.ok) throw new Error('Erreur lors de l’envoi du signalement');
       setReportSuccess(true);
       onNotify?.({
         kind: 'success',
@@ -145,9 +143,16 @@ export function DeceasedDetailCard({
         setReportModalOpen(false);
         setReportSuccess(false);
         setReportComment('');
+        setReportError(null);
       }, 2000);
-    } catch {
-      // fallback
+    } catch (err: unknown) {
+      setReportError(
+        err instanceof Error
+          ? err.message
+          : lang === 'ar'
+            ? 'تعذر إرسال البلاغ حاليًا.'
+            : 'Impossible d’envoyer le signalement pour le moment.',
+      );
     } finally {
       setReportSubmitting(false);
     }
@@ -286,24 +291,12 @@ export function DeceasedDetailCard({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/tombes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Enregistrement impossible.');
-      }
-
-      const mode: ContributionResultMode = data.mode;
-      const storageLabel =
-        data.storageMode === 'local_backup'
-          ? ' (sauvegarde de secours locale synchronisée automatiquement dès connexion)'
-          : ' (synchronisé en temps réel)';
+      const { item: savedTombe, mode: rawMode } = await createPublicTombe(payload);
+      const mode = rawMode as ContributionResultMode;
+      const storageLabel = ' (enregistré sur MySQL)';
       setEditOpen(false);
-      if (mode === 'immediate_identified' && data.tombe) {
-        const updated: Tombe = data.tombe;
+      if (mode === 'immediate_identified' && savedTombe) {
+        const updated: Tombe = savedTombe;
         onTombeUpdated?.(updated);
         const text = `Tombe identifiée et enregistrée${storageLabel}.`;
         setFeedbackBanner({ kind: 'success', text });
@@ -868,6 +861,12 @@ export function DeceasedDetailCard({
                     className="w-full px-3 py-2.5 rounded-xl border border-[#D4D0C5] bg-white text-xs text-[#18181B] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
                   />
                 </div>
+
+                {reportError && (
+                  <p className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#DC2626]/30 rounded-lg px-3 py-2">
+                    {reportError}
+                  </p>
+                )}
 
                 <div className="pt-2 flex justify-end gap-2">
                   <button

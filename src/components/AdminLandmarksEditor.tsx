@@ -17,6 +17,13 @@ import {
   CEMETERY_ZONES,
 } from '../data/cemeteryZones.ts';
 import { CEMETERY_ALLEYS, LANDMARK_KIND_META } from '../data/cemeteryLandmarks.ts';
+import {
+  adminResetLandmarksToDefault,
+  adminToggleAlleyStatus,
+  adminUpsertLandmark,
+  fetchLandmarksAndAlleys,
+  phpTableUrl,
+} from '../lib/phpApi.ts';
 import { authFetch } from '../lib/firebase.ts';
 import type { CemeteryAlley, CemeteryLandmark, LandmarkKind } from '../types.ts';
 import { isValidLatLng, safeFlyTo } from '../lib/leafletSafe.ts';
@@ -96,11 +103,9 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/landmarks');
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Chargement impossible.');
-      setLandmarks(Array.isArray(data.landmarks) ? data.landmarks : []);
-      setAlleys(Array.isArray(data.alleys) && data.alleys.length > 0 ? data.alleys : CEMETERY_ALLEYS);
+      const data = await fetchLandmarksAndAlleys();
+      setLandmarks(data.landmarks);
+      setAlleys(data.alleys.length > 0 ? data.alleys : CEMETERY_ALLEYS);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Erreur lors du chargement des repères.');
     } finally {
@@ -134,13 +139,11 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
       setBusy(true);
       setError(null);
       try {
-        const res = await authFetch(`/api/admin/landmarks/${encodeURIComponent(lm.id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ latitude: lat, longitude: lng }),
+        const updated = await adminUpsertLandmark({
+          ...lm,
+          latitude: lat,
+          longitude: lng,
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Déplacement refusé.');
-        const updated: CemeteryLandmark = data.landmark;
         setLandmarks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         setSelectedId(updated.id);
         setFormKind(updated.kind);
@@ -184,10 +187,10 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
       },
     );
 
-    const plan = L.tileLayer('/api/tiles/{z}/{x}/{y}.svg', {
+    const plan = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 20,
-      maxNativeZoom: 20,
-      attribution: "Plan auto-hébergé · Cimetière d'Aïn El Beïda",
+      maxNativeZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
     });
 
     sat.addTo(map);
@@ -261,13 +264,8 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
       setBusy(true);
       setError(null);
       try {
-        const res = await authFetch(`/api/admin/alleys/${encodeURIComponent(alley.id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ estPraticable: nextStatus }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Mise à jour impossible.');
-        const updated: CemeteryAlley = data.alley;
+        await adminToggleAlleyStatus(alley, nextStatus);
+        const updated: CemeteryAlley = { ...alley, estPraticable: nextStatus };
         setAlleys((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
         onLandmarksChanged(
           `Allée « ${updated.nameFr} » marquée : ${nextStatus ? 'Praticable' : 'Fermée / Obstacle'}.`,
@@ -422,42 +420,36 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     setBusy(true);
     try {
       if (addingMode) {
-        const res = await authFetch('/api/admin/landmarks', {
-          method: 'POST',
-          body: JSON.stringify({
-            kind: formKind,
-            nameFr: formNameFr.trim(),
-            nameAr: formNameAr.trim() || formNameFr.trim(),
-            descriptionFr: formDescFr.trim(),
-            descriptionAr: formDescAr.trim() || formDescFr.trim(),
-            latitude: lat,
-            longitude: lng,
-            estPraticable: formEstPraticable,
-          }),
+        const newId = `lm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const created = await adminUpsertLandmark({
+          id: newId,
+          kind: formKind,
+          nameFr: formNameFr.trim(),
+          nameAr: formNameAr.trim() || formNameFr.trim(),
+          descriptionFr: formDescFr.trim(),
+          descriptionAr: formDescAr.trim() || formDescFr.trim(),
+          latitude: lat,
+          longitude: lng,
+          nearCarre: '',
+          estPraticable: formEstPraticable,
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Ajout impossible.');
-        const created: CemeteryLandmark = data.landmark;
         setLandmarks((prev) => [...prev, created]);
         selectLandmarkForEdit(created, false);
         onLandmarksChanged(`Nouveau repère « ${created.nameFr} » ajouté et synchronisé.`);
       } else if (selectedId) {
-        const res = await authFetch(`/api/admin/landmarks/${encodeURIComponent(selectedId)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            kind: formKind,
-            nameFr: formNameFr.trim(),
-            nameAr: formNameAr.trim() || formNameFr.trim(),
-            descriptionFr: formDescFr.trim(),
-            descriptionAr: formDescAr.trim(),
-            latitude: lat,
-            longitude: lng,
-            estPraticable: formEstPraticable,
-          }),
+        const existing = landmarks.find((l) => l.id === selectedId);
+        const updated = await adminUpsertLandmark({
+          id: selectedId,
+          kind: formKind,
+          nameFr: formNameFr.trim(),
+          nameAr: formNameAr.trim() || formNameFr.trim(),
+          descriptionFr: formDescFr.trim(),
+          descriptionAr: formDescAr.trim(),
+          latitude: lat,
+          longitude: lng,
+          nearCarre: existing?.nearCarre ?? '',
+          estPraticable: formEstPraticable,
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Mise à jour impossible.');
-        const updated: CemeteryLandmark = data.landmark;
         setLandmarks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         selectLandmarkForEdit(updated, false);
         onLandmarksChanged(`Repère « ${updated.nameFr} » mis à jour et synchronisé.`);
@@ -473,11 +465,13 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     setBusy(true);
     setError(null);
     try {
-      const res = await authFetch(`/api/admin/landmarks/${encodeURIComponent(lm.id)}`, {
+      const res = await authFetch(phpTableUrl('landmarks', { id: lm.id }), {
         method: 'DELETE',
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Suppression impossible.');
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Suppression impossible.');
+      }
       setLandmarks((prev) => prev.filter((item) => item.id !== lm.id));
       if (selectedId === lm.id) setSelectedId(null);
       onLandmarksChanged(`Repère « ${lm.nameFr} » supprimé de la carte.`);
@@ -492,11 +486,10 @@ export function AdminLandmarksEditor({ onLandmarksChanged }: AdminLandmarksEdito
     setBusy(true);
     setError(null);
     try {
-      const res = await authFetch('/api/admin/landmarks/reset', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Réinitialisation impossible.');
-      setLandmarks(data.landmarks ?? []);
-      setAlleys(data.alleys ?? CEMETERY_ALLEYS);
+      await adminResetLandmarksToDefault();
+      const fresh = await fetchLandmarksAndAlleys();
+      setLandmarks(fresh.landmarks);
+      setAlleys(fresh.alleys);
       setSelectedId(null);
       setAddingMode(false);
       setConfirmReset(false);

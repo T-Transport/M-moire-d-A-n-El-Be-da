@@ -22,7 +22,8 @@ import {
   syncLocalBackupToSupabase,
   updateTombeById,
 } from './src/lib/supabaseStore.ts';
-import { getSupabaseRestConfig } from './src/lib/supabaseConfig.ts';
+import { buildSupabaseRestHeaders, getSupabaseRestConfig } from './src/lib/supabaseConfig.ts';
+import { handlePhpApiBridge } from './src/lib/phpApiBridge.ts';
 import {
   createAdminMessage,
   deleteAdminMessageById,
@@ -442,25 +443,68 @@ async function startServer() {
   });
 
   app.get('/api/wilayas', async (_req, res) => {
+    const cfg = getSupabaseRestConfig();
+    if (cfg) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        const response = await fetch(
+          `${cfg.url}/rest/v1/wilayas?select=code,nom_fr,nom_ar&order=code.asc`,
+          {
+            method: 'GET',
+            headers: buildSupabaseRestHeaders(cfg.secretKey),
+            signal: controller.signal,
+          },
+        );
+        clearTimeout(timer);
+        if (response.ok) {
+          const rows = await response.json();
+          if (Array.isArray(rows) && rows.length > 0) {
+            res.json({ wilayas: rows });
+            return;
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
     res.json({ wilayas: DEFAULT_WILAYAS });
   });
 
   app.get('/api/stats', async (_req, res) => {
     try {
-      const [tombes, visibleCemeteries] = await Promise.all([
-        listTombes({ includePending: false }),
+      const cfg = getSupabaseRestConfig();
+      const [allTombes, visibleCemeteries, wilayasCount] = await Promise.all([
+        listAllTombesForAdmin(),
         listCemeteriesWithVisibility({ includeHidden: false }),
+        (async () => {
+          if (!cfg) return DEFAULT_WILAYAS.length;
+          try {
+            const r = await fetch(`${cfg.url}/rest/v1/wilayas?select=code`, {
+              method: 'GET',
+              headers: buildSupabaseRestHeaders(cfg.secretKey),
+            });
+            if (r.ok) {
+              const rows = await r.json();
+              if (Array.isArray(rows) && rows.length > 0) return rows.length;
+            }
+          } catch {
+            // fallback
+          }
+          return DEFAULT_WILAYAS.length;
+        })(),
       ]);
+      const validatedCount = allTombes.filter((t) => t.statut === 'valide').length;
       res.json({
-        tombesCount: tombes.length > 0 ? tombes.length : 1420,
+        tombesCount: validatedCount,
         cemeteriesCount: visibleCemeteries.length,
-        wilayasCount: 12,
+        wilayasCount,
       });
     } catch {
       res.json({
-        tombesCount: 1420,
+        tombesCount: 0,
         cemeteriesCount: DEFAULT_CEMETERIES.length,
-        wilayasCount: 12,
+        wilayasCount: DEFAULT_WILAYAS.length,
       });
     }
   });
@@ -1959,31 +2003,56 @@ async function startServer() {
         res.status(400).json({ error: 'Motif de signalement requis.' });
         return;
       }
+      const cleanMotif = sanitizeText(motif, 100);
+      const cleanLabel = sanitizeText(tombeLabel, 150) || null;
+      const cleanComment = sanitizeText(commentaire, 500) || null;
+      const validTombeId = typeof tombeId === 'string' && UUID_REGEX.test(tombeId) ? tombeId : null;
+
+      let savedInSignalements = false;
       const restConfig = getSupabaseRestConfig();
-      if (!restConfig) {
-        res.status(500).json({ error: 'Supabase non configuré.' });
-        return;
+      if (restConfig) {
+        try {
+          const response = await fetch(`${restConfig.url}/rest/v1/signalements`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: restConfig.secretKey,
+              Authorization: `Bearer ${restConfig.secretKey}`,
+              Prefer: 'return=representation',
+            },
+            body: JSON.stringify({
+              tombe_id: validTombeId,
+              tombe_label: cleanLabel,
+              motif: cleanMotif,
+              commentaire: cleanComment,
+              statut: 'nouveau',
+            }),
+          });
+          savedInSignalements = response.ok;
+          if (!response.ok) {
+            const errText = await response.text().catch(() => '');
+            console.warn(`Supabase signalements POST fallback (${response.status}):`, errText);
+          }
+        } catch (err) {
+          console.warn('Supabase signalements POST fallback error:', err);
+        }
       }
-      const response = await fetch(`${restConfig.url}/rest/v1/signalements`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'apikey': restConfig.secretKey,
-          'Authorization': `Bearer ${restConfig.secretKey}`,
-          'Prefer': 'return=representation',
-        },
-        body: JSON.stringify({
-          tombe_id: tombeId && UUID_REGEX.test(tombeId) ? tombeId : null,
-          tombe_label: sanitizeText(tombeLabel, 150) || null,
-          motif: sanitizeText(motif, 100),
-          commentaire: sanitizeText(commentaire, 500) || null,
-          statut: 'nouveau',
-        }),
-      });
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(`Erreur Supabase: ${errText}`);
+
+      if (!savedInSignalements) {
+        const lowerMotif = cleanMotif.toLowerCase();
+        const mappedMotif = lowerMotif.includes('retrait') || lowerMotif.includes('suppression')
+          ? 'suppression'
+          : 'rectification';
+        await createAdminMessage({
+          motif: mappedMotif,
+          nomDemandeur: 'Signalement visiteur',
+          contact: null,
+          tombeId: validTombeId,
+          tombeLabel: cleanLabel,
+          message: `[${cleanMotif}] ${cleanComment || 'Aucun commentaire supplémentaire.'}`,
+        });
       }
+
       res.json({ success: true, message: 'Signalement enregistré avec succès.' });
     } catch (error: unknown) {
       console.error('POST /api/signalements failed:', error);
@@ -2065,6 +2134,9 @@ async function startServer() {
     }
   });
 
+  // Preview adapter for the Plesk PHP 8.2 API (/api/index.php?table=...)
+  app.all('/api/index.php', handlePhpApiBridge);
+
   const httpServer = http.createServer(app);
 
   // Vite dev middleware or static production build
@@ -2132,18 +2204,20 @@ export class ErrorOverlay extends HTMLElement {}
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Serveur démarré sur http://0.0.0.0:${PORT}`);
-    // Start automatic 24-hour Supabase anti-pause keep-alive & synchronization bot
-    startSupabaseKeepAliveBot((botStatus) => {
-      if (botStatus.recordsSynced > 0) {
-        broadcastRealtime({
-          type: 'sync',
-          action: 'backup_synced',
-          timestamp: new Date().toISOString(),
-        });
-      }
-    }).catch((err) => {
-      console.warn('Impossible de démarrer le bot 24h Supabase:', err);
-    });
+    // Legacy Supabase keep-alive bot only runs when explicitly opted in via ENABLE_SUPABASE_LEGACY=true
+    if (process.env.ENABLE_SUPABASE_LEGACY === 'true') {
+      startSupabaseKeepAliveBot((botStatus) => {
+        if (botStatus.recordsSynced > 0) {
+          broadcastRealtime({
+            type: 'sync',
+            action: 'backup_synced',
+            timestamp: new Date().toISOString(),
+          });
+        }
+      }).catch((err) => {
+        console.warn('Impossible de démarrer le bot 24h Supabase:', err);
+      });
+    }
   });
 }
 

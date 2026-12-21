@@ -9,6 +9,7 @@ import {
   Database,
 } from 'lucide-react';
 import { useI18n } from '../lib/i18n.tsx';
+import { fetchDiagnostic } from '../lib/phpApi.ts';
 import type { SystemDiagnosticResult } from '../types.ts';
 
 interface SystemDiagnosticModalProps {
@@ -24,11 +25,7 @@ export function SystemDiagnosticModal({ isOpen, onClose }: SystemDiagnosticModal
   const handleRunDiagnostic = useCallback(async () => {
     setRunning(true);
     try {
-      const res = await fetch('/api/diagnostic');
-      if (!res.ok) {
-        throw new Error('Erreur lors de l’appel au diagnostic serveur');
-      }
-      const data = await res.json();
+      const data = await fetchDiagnostic();
       setResult(data);
     } catch (err: unknown) {
       setResult({
@@ -62,7 +59,7 @@ export function SystemDiagnosticModal({ isOpen, onClose }: SystemDiagnosticModal
           <div className="flex items-center gap-2">
             <Activity className="w-5 h-5 text-[#FDE047]" aria-hidden="true" />
             <h2 id="diagnostic-modal-title" className="text-sm font-bold tracking-wide">
-              {lang === 'ar' ? 'تشخيص النظام و قاعدة بيانات Supabase' : 'Diagnostic Système & Audit Supabase'}
+              {lang === 'ar' ? 'تشخيص النظام وقاعدة بيانات MySQL' : 'Diagnostic Système & Audit MySQL (PHP 8.2)'}
             </h2>
           </div>
           <button
@@ -87,8 +84,8 @@ export function SystemDiagnosticModal({ isOpen, onClose }: SystemDiagnosticModal
               </h3>
               <p className="text-xs text-[#52525B] leading-relaxed">
                 {lang === 'ar'
-                  ? 'يقوم هذا الفحص باختبار الاتصال بقاعدة بيانات Supabase، إجراؤ عملية كتابة (INSERT)، قراءة (SELECT)، وحذف (DELETE) لتأكيد سلامة النظام.'
-                  : 'Ce test valide la connexion REST Supabase, simule une écriture (INSERT), une lecture (SELECT) et un nettoyage (DELETE) en temps réel.'}
+                  ? 'يقوم هذا الفحص بالتحقق من اتصال PDO بقاعدة بيانات MySQL، وجود الجداول العشرة، وصلاحية الكتابة في مجلد الصور.'
+                  : 'Ce test valide la connexion PDO MySQL, la présence des 10 tables requises et les droits d’écriture du dossier /uploads/.'}
               </p>
             </div>
           </div>

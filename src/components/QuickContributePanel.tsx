@@ -19,6 +19,7 @@ import {
 } from '../lib/geo.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { enqueueOfflineContribution } from '../lib/offlineQueue.ts';
+import { createPublicTombe } from '../lib/phpApi.ts';
 import {
   BilingualIdentityFields,
   buildBilingualPayload,
@@ -256,30 +257,13 @@ export function QuickContributePanel({
     }
 
     try {
-      const res = await fetch('/api/tombes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Impossible d’enregistrer cette tombe.');
-      }
-      const created: Tombe = data.tombe;
-      const mode: ContributionResultMode = data.mode ?? 'pending_new_validation';
-      const storageMode: 'supabase' | 'local_backup' =
-        data.storageMode === 'local_backup' ? 'local_backup' : 'supabase';
-      setSavedResult({ tombe: created, mode, storageMode });
+      const { item: created, mode: rawMode } = await createPublicTombe(payload);
+      const mode: ContributionResultMode = rawMode as ContributionResultMode;
+      setSavedResult({ tombe: created, mode, storageMode: 'supabase' });
       onCreated(created);
 
       const syncSuffix =
-        storageMode === 'local_backup'
-          ? lang === 'ar'
-            ? ' (نسخة احتياطية تلقائية)'
-            : ' (sauvegarde de secours automatique active)'
-          : lang === 'ar'
-            ? ' (مزامنة فورية)'
-            : ' (synchronisé en temps réel)';
+        lang === 'ar' ? ' (تم الحفظ في قاعدة البيانات)' : ' (enregistré dans MySQL)';
 
       if (mode === 'pending_update_review') {
         onNotify?.({

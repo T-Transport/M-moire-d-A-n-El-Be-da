@@ -93,10 +93,10 @@ export function LocationPickerMap({
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    const osm = L.tileLayer('/api/tiles/{z}/{x}/{y}.svg', {
+    const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 20,
-      maxNativeZoom: 20,
-      attribution: 'Plan auto-hébergé · Geo-Cimetière Oran',
+      maxNativeZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
     });
 
     const sat = L.tileLayer(

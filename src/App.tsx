@@ -14,6 +14,11 @@ import { decodeOfflineShareHash } from './lib/offlineMapExport.ts';
 import { readSavedProches, syncSavedProcheIfPresent } from './lib/favorites.ts';
 import { CEMETERY_ALLEYS, CEMETERY_LANDMARKS } from './data/cemeteryLandmarks.ts';
 import { ORAN_MUSLIM_CEMETERIES } from './data/oranCemeteries.ts';
+import {
+  fetchCemeteries,
+  fetchLandmarksAndAlleys,
+  fetchPublicTombes,
+} from './lib/phpApi.ts';
 import type {
   CemeteryAlley,
   CemeteryLandmark,
@@ -130,14 +135,12 @@ export default function App() {
 
   const loadLandmarks = useCallback(async () => {
     try {
-      const res = await fetch('/api/landmarks');
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.landmarks) && data.landmarks.length > 0) {
-        setLandmarks(data.landmarks as CemeteryLandmark[]);
+      const data = await fetchLandmarksAndAlleys();
+      if (data.landmarks.length > 0) {
+        setLandmarks(data.landmarks);
       }
-      if (Array.isArray(data.alleys) && data.alleys.length > 0) {
-        setAlleys(data.alleys as CemeteryAlley[]);
+      if (data.alleys.length > 0) {
+        setAlleys(data.alleys);
       }
     } catch {
       // Keep authentic OSM defaults when offline
@@ -146,18 +149,12 @@ export default function App() {
 
   const loadVisibleCemeteries = useCallback(async () => {
     try {
-      const res = await fetch('/api/cimetieres');
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.cimetieres)) {
-        const ids = data.cimetieres
-          .map((c: { id?: string }) => c.id)
-          .filter((id: unknown): id is string => typeof id === 'string');
-        setVisibleCemeteryIds(ids);
-        setActiveCemeteryId((prev) =>
-          ids.length > 0 && !ids.includes(prev) ? ids[0] : prev,
-        );
-      }
+      const list = await fetchCemeteries();
+      const ids = list.filter((c) => c.visible).map((c) => c.id);
+      setVisibleCemeteryIds(ids);
+      setActiveCemeteryId((prev) =>
+        ids.length > 0 && !ids.includes(prev) ? ids[0] : prev,
+      );
     } catch {
       // Keep cached list when offline
     }
@@ -211,17 +208,18 @@ export default function App() {
     if (params.annee && params.annee !== 'all') qs.set('annee', params.annee);
 
     try {
-      const res = await fetch(`/api/tombes?${qs.toString()}`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Erreur lors de la recherche.');
-      }
-      const rows: Tombe[] = data.tombes ?? [];
-      const zones: MatchingZone[] = data.matchingZones ?? computeMatchingZones(rows);
+      const allMatches = await fetchPublicTombes({
+        nom,
+        prenom: params.prenom?.trim(),
+        carre: params.carre && params.carre !== 'all' ? params.carre : undefined,
+        region: params.region && params.region !== 'all' ? params.region : undefined,
+        annee: params.annee && params.annee !== 'all' ? params.annee : undefined,
+      });
+      const rows = allMatches.slice(0, 1000);
       setTombes(rows);
-      setMatchingZones(zones);
-      setSearchTotalMatches(typeof data.totalMatches === 'number' ? data.totalMatches : rows.length);
-      setSearchTruncated(Boolean(data.truncated));
+      setMatchingZones(computeMatchingZones(rows));
+      setSearchTotalMatches(allMatches.length);
+      setSearchTruncated(allMatches.length > 1000);
       mergeIntoDeviceCache(rows);
     } catch {
       // Offline PWA fallback: search phonetically across device cache + saved proches (OR nom / nom_conjoint)
@@ -278,10 +276,8 @@ export default function App() {
     const sharedId = getInitialSharedTombeId();
     if (!sharedId) return;
     setLoading(true);
-    fetch(`/api/tombes?id=${encodeURIComponent(sharedId)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        const rows: Tombe[] = data?.tombes ?? [];
+    fetchPublicTombes({ id: sharedId })
+      .then((rows) => {
         if (rows.length > 0) {
           setTombes(rows);
           setMatchingZones(computeMatchingZones(rows));
@@ -381,59 +377,10 @@ export default function App() {
 
     window.addEventListener('online', syncQueueIfOnline);
 
-    let source: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
-      source = new EventSource('/api/tombes/stream');
-      source.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'delete' && typeof msg.id === 'string') {
-            setTombes((prev) => {
-              const next = prev.filter((item) => item.id !== msg.id);
-              setMatchingZones(computeMatchingZones(next));
-              return next;
-            });
-            showConfirmation({
-              kind: 'success',
-              title: t('realtimeSyncTitle'),
-              message: t('realtimeSyncMsg'),
-            });
-          } else if (msg.type === 'sync') {
-            if (lastSearchRef.current) {
-              searchTombes(lastSearchRef.current);
-            }
-            if (
-              msg.action === 'validated' ||
-              msg.action === 'updated' ||
-              msg.action === 'restored' ||
-              msg.action === 'merged' ||
-              msg.action === 'backup_synced'
-            ) {
-              showConfirmation({
-                kind: 'success',
-                title: t('realtimeSyncTitle'),
-                message: t('realtimeSyncMsg'),
-              });
-            }
-          } else if (msg.type === 'landmarks_updated') {
-            loadLandmarks();
-          } else if (msg.type === 'cemeteries_updated') {
-            loadVisibleCemeteries();
-            if (lastSearchRef.current) {
-              searchTombes(lastSearchRef.current);
-            }
-          }
-        } catch {
-          // ignore keepalive
-        }
-      };
-    }
-
     return () => {
-      source?.close();
       window.removeEventListener('online', syncQueueIfOnline);
     };
-  }, [lang, loadLandmarks, loadVisibleCemeteries, searchTombes, showConfirmation, t]);
+  }, [lang, searchTombes, showConfirmation, t]);
 
   useEffect(() => {
     return () => {

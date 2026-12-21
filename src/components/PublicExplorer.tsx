@@ -33,6 +33,7 @@ import type {
   Tombe,
 } from '../types.ts';
 import { CEMETERY_DEFAULT_ZOOM, REGION_BASE_OPTIONS } from '../data/cemeteryZones.ts';
+import { fetchPublicTombes, mapRowToTombe, phpTableUrl } from '../lib/phpApi.ts';
 import { getOranCemeteryById } from '../data/oranCemeteries.ts';
 import {
   detectCemeteryLocation,
@@ -162,15 +163,12 @@ export function PublicExplorer({
       const current = readSavedProches();
       let syncedCount = 0;
       for (const fav of current) {
-        const res = await fetch(`/api/tombes?id=${encodeURIComponent(fav.id)}`);
-        if (res.ok) {
-          const data = await res.json();
-          const found = data?.tombes?.find((t: Tombe) => t.id === fav.id);
-          if (found) {
-            const next = syncSavedProcheIfPresent(found);
-            setSavedProches(next);
-            syncedCount++;
-          }
+        const rows = await fetchPublicTombes({ id: fav.id });
+        const found = rows.find((t) => t.id === fav.id);
+        if (found) {
+          const next = syncSavedProcheIfPresent(found);
+          setSavedProches(next);
+          syncedCount++;
         }
       }
       onNotify({
@@ -295,13 +293,16 @@ export function PublicExplorer({
 
     const baseCarre = extractBaseCarreName(spotlightCarre);
     const controller = new AbortController();
-    fetch(`/api/tombes/unnamed?carre=${encodeURIComponent(baseCarre)}`, {
+    fetch(phpTableUrl('tombes', { statut: 'non_identifiee', limit: 200 }), {
       signal: controller.signal,
     })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.tombes)) {
-          setUnnamedInSpotlight(data.tombes as Tombe[]);
+      .then((rows) => {
+        if (Array.isArray(rows)) {
+          const mapped = rows
+            .map((r) => mapRowToTombe(r as Record<string, unknown>))
+            .filter((t) => extractBaseCarreName(t.carre) === baseCarre);
+          setUnnamedInSpotlight(mapped);
         }
       })
       .catch(() => {

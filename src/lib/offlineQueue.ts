@@ -1,4 +1,5 @@
 import type { Tombe } from '../types.ts';
+import { createPublicTombe } from './phpApi.ts';
 
 const OFFLINE_QUEUE_KEY = 'ain_el_beida_offline_queue_v1';
 
@@ -52,23 +53,11 @@ export async function flushOfflineQueue(): Promise<Tombe[]> {
   for (const item of queue) {
     try {
       const { statut: _ignoredStatut, ...safeBody } = item.body;
-      const res = await fetch('/api/tombes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...safeBody,
-          photoUrl: null,
-        }),
+      const { item: saved } = await createPublicTombe({
+        ...safeBody,
+        photoUrl: null,
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.tombe) {
-          synced.push(data.tombe as Tombe);
-        }
-      } else if (res.status >= 500) {
-        remaining.push(item);
-      }
-      // 4xx validation errors are dropped to avoid infinite retry loops
+      synced.push(saved);
     } catch {
       remaining.push(item);
     }

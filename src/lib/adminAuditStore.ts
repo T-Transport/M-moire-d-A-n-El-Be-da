@@ -8,7 +8,7 @@ import type {
   TrashedTombe,
   TrashReason,
 } from '../types.ts';
-import { buildSupabaseRestHeaders, getSupabaseRestConfig } from './supabaseConfig.ts';
+import { buildSupabaseRestHeaders, disableSupabaseForSession, getSupabaseRestConfig } from './supabaseConfig.ts';
 
 const LOCAL_TRASH_PATH = path.resolve(process.cwd(), 'data', 'tombes_corbeille.json');
 const LOCAL_AUDIT_PATH = path.resolve(process.cwd(), 'data', 'admin_audit.json');
@@ -94,7 +94,11 @@ export async function listTrashedTombes(): Promise<TrashedTombe[]> {
         return filterActiveTrash(mapped);
       }
       const errText = await res.text().catch(() => '');
-      console.error(`Supabase trashed_tombes GET failed (${res.status}):`, errText);
+      if (res.status === 401 && /unregistered api key/i.test(errText)) {
+        disableSupabaseForSession('Clé API Supabase non enregistrée (401) — bascule automatique sur le stockage local.');
+      } else {
+        console.error(`Supabase trashed_tombes GET failed (${res.status}):`, errText);
+      }
     } catch (err) {
       console.error('Supabase trashed_tombes GET error:', err);
     }

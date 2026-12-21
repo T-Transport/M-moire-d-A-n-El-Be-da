@@ -44,6 +44,8 @@ ALTER TABLE public.tombes ADD COLUMN IF NOT EXISTS nom_conjoint_ar TEXT;
 ALTER TABLE public.tombes ADD COLUMN IF NOT EXISTS notes_fr TEXT;
 ALTER TABLE public.tombes ADD COLUMN IF NOT EXISTS notes_ar TEXT;
 ALTER TABLE public.tombes ADD COLUMN IF NOT EXISTS langue_reference TEXT NOT NULL DEFAULT 'fr';
+ALTER TABLE public.tombes ADD COLUMN IF NOT EXISTS cimetiere_id TEXT DEFAULT 'ain-el-beida';
+ALTER TABLE public.tombes ADD COLUMN IF NOT EXISTS wilaya_code TEXT DEFAULT '31';
 
 -- Rétro-remplissage des fiches anciennes sans colonnes bilingues
 UPDATE public.tombes
@@ -152,20 +154,31 @@ CREATE INDEX IF NOT EXISTS idx_signalements_date ON public.signalements (date_cr
 
 -- 8. Visibilité des cimetières (`cimetieres`)
 CREATE TABLE IF NOT EXISTS public.cimetieres (
-  id TEXT PRIMARY KEY,
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  wilaya_code TEXT NOT NULL DEFAULT '31',
   nom_fr TEXT NOT NULL,
   nom_ar TEXT NOT NULL,
   commune_fr TEXT NOT NULL,
   commune_ar TEXT NOT NULL,
-  wilaya_code TEXT NOT NULL DEFAULT '31',
+  superficie_hectares INTEGER,
   latitude DOUBLE PRECISION NOT NULL,
   longitude DOUBLE PRECISION NOT NULL,
   zoom_defaut INTEGER NOT NULL DEFAULT 17,
-  statut TEXT NOT NULL DEFAULT 'actif'
+  actif BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.cimetieres ADD COLUMN IF NOT EXISTS actif BOOLEAN NOT NULL DEFAULT TRUE;
+
+-- 9. Référentiel des wilayas (`wilayas`)
+CREATE TABLE IF NOT EXISTS public.wilayas (
+  code TEXT PRIMARY KEY,
+  nom_fr TEXT NOT NULL,
+  nom_ar TEXT NOT NULL
 );
 
 -- ============================================================================
--- 9. SÉCURISATION RLS & LOI N° 18-07 (Recommandé !)
+-- 10. SÉCURISATION RLS & LOI N° 18-07 (Recommandé !)
 -- L'application accède à Supabase exclusivement via le serveur Express
 -- (`SUPABASE_SECRET_KEY` / rôle `service_role`).
 -- Ce bloc interdit tout accès direct public (`anon` / `authenticated`) aux
@@ -179,6 +192,7 @@ ALTER TABLE public.admin_audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.admin_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.signalements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cimetieres ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.wilayas ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.tombes FROM anon, authenticated;
 REVOKE ALL ON TABLE public.landmarks FROM anon, authenticated;
@@ -188,6 +202,7 @@ REVOKE ALL ON TABLE public.admin_audit_logs FROM anon, authenticated;
 REVOKE ALL ON TABLE public.admin_accounts FROM anon, authenticated;
 REVOKE ALL ON TABLE public.signalements FROM anon, authenticated;
 REVOKE ALL ON TABLE public.cimetieres FROM anon, authenticated;
+REVOKE ALL ON TABLE public.wilayas FROM anon, authenticated;
 
 GRANT ALL ON TABLE public.tombes TO service_role;
 GRANT ALL ON TABLE public.landmarks TO service_role;
@@ -197,6 +212,7 @@ GRANT ALL ON TABLE public.admin_audit_logs TO service_role;
 GRANT ALL ON TABLE public.admin_accounts TO service_role;
 GRANT ALL ON TABLE public.signalements TO service_role;
 GRANT ALL ON TABLE public.cimetieres TO service_role;
+GRANT ALL ON TABLE public.wilayas TO service_role;
 
 -- Recharge immédiate du cache PostgREST
 NOTIFY pgrst, 'reload schema';

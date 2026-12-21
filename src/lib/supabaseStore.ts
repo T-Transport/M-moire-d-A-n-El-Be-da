@@ -10,7 +10,7 @@ import type {
 } from '../types.ts';
 import { evaluateTombeSearchMatch, hasArabicScript } from './phonetic.ts';
 import { listTrashedTombes } from './adminAuditStore.ts';
-import { getSupabaseRestConfig } from './supabaseConfig.ts';
+import { disableSupabaseForSession, getSupabaseRestConfig } from './supabaseConfig.ts';
 
 interface SupabaseTombeRow {
   id: string;
@@ -556,7 +556,11 @@ async function supabaseFetch<T>(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      console.error(`Supabase REST error (${res.status}):`, errText);
+      if (res.status === 401 && /unregistered api key/i.test(errText)) {
+        disableSupabaseForSession('Clé API Supabase non enregistrée (401) — bascule automatique sur le stockage local.');
+      } else {
+        console.error(`Supabase REST error (${res.status}):`, errText);
+      }
       lastSupabaseReachable = false;
       throw new SupabaseHttpError(res.status, errText);
     }

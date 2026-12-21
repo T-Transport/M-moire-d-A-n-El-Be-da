@@ -488,11 +488,11 @@ export function CemeteryMap({
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    // Compliant self-hosted cemetery SVG tile layer (works 100% offline via PWA cache)
-    const osm = L.tileLayer('/api/tiles/{z}/{x}/{y}.svg', {
+    // Standard OpenStreetMap plan layer (works on classic Plesk PHP hosting without Node.js)
+    const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 20,
-      maxNativeZoom: 20,
-      attribution: 'Geo-Cimetière · جيو مقبرة',
+      maxNativeZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors · جيو مقبرة',
     });
 
     // Optional online-only satellite view (never bulk-preloaded)

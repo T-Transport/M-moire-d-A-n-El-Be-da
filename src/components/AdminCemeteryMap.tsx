@@ -26,7 +26,12 @@ import {
 import { CEMETERY_LANDMARKS } from '../data/cemeteryLandmarks.ts';
 import { buildGoogleMapsWalkingUrl, formatFrenchDate, formatLifespan } from '../lib/geo.ts';
 import { useI18n } from '../lib/i18n.tsx';
-import { authFetch } from '../lib/firebase.ts';
+import { auth } from '../lib/firebase.ts';
+import {
+  adminApproveTombeUpdate,
+  adminPatchTombe,
+  adminSoftDeleteTombe,
+} from '../lib/phpApi.ts';
 import { isValidLatLng, safeFitBounds, safeFlyTo } from '../lib/leafletSafe.ts';
 
 interface AdminCemeteryMapProps {
@@ -120,10 +125,10 @@ export function AdminCemeteryMap({
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    const osm = L.tileLayer('/api/tiles/{z}/{x}/{y}.svg', {
+    const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 20,
-      maxNativeZoom: 20,
-      attribution: "Plan auto-hébergé · Cimetière d'Aïn El Beïda",
+      maxNativeZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
     });
 
     osm.addTo(map);
@@ -195,7 +200,7 @@ export function AdminCemeteryMap({
       }
     });
     if (baseLayer === 'osm') {
-      L.tileLayer('/api/tiles/{z}/{x}/{y}.svg', { maxZoom: 20, maxNativeZoom: 20 }).addTo(map);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19 }).addTo(map);
     } else {
       L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
@@ -246,17 +251,11 @@ export function AdminCemeteryMap({
   const handleValidateTombe = async (tombe: Tombe) => {
     setActionBusy(true);
     try {
-      const isProposal = Boolean(tombe.cibleTombeId);
-      const endpoint = isProposal
-        ? `/api/admin/tombes/${tombe.id}/approve-update`
-        : `/api/admin/tombes/${tombe.id}`;
-      const options = isProposal
-        ? { method: 'POST' }
-        : { method: 'PATCH', body: JSON.stringify({ statut: 'valide' }) };
-
-      const res = await authFetch(endpoint, options);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Action impossible.');
+      if (tombe.cibleTombeId) {
+        await adminApproveTombeUpdate(tombe.id);
+      } else {
+        await adminPatchTombe(tombe.id, { statut: 'valide' });
+      }
       onDataMutated();
       onNotify(`Fiche de ${tombe.nom} ${tombe.prenom} validée et publiée en temps réel.`);
       setSelectedTombe(null);
@@ -271,12 +270,7 @@ export function AdminCemeteryMap({
     setActionBusy(true);
     try {
       const nextStatut = tombe.statut === 'valide' ? 'en_attente' : 'valide';
-      const res = await authFetch(`/api/admin/tombes/${tombe.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ statut: nextStatut }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Mise à jour impossible.');
+      await adminPatchTombe(tombe.id, { statut: nextStatut });
       onDataMutated();
       onNotify(nextStatut === 'valide' ? 'Fiche validée.' : 'Fiche remise en attente.');
       setSelectedTombe(null);
@@ -290,11 +284,7 @@ export function AdminCemeteryMap({
   const handleDeleteTombe = async (tombe: Tombe) => {
     setActionBusy(true);
     try {
-      const res = await authFetch(`/api/admin/tombes/${tombe.id}`, {
-        method: 'DELETE',
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Suppression impossible.');
+      await adminSoftDeleteTombe(tombe, auth.currentUser?.email ?? 'admin', 'suppression');
       onDataMutated();
       onNotify(`Fiche placée en corbeille.`);
       setSelectedTombe(null);
@@ -324,23 +314,18 @@ export function AdminCemeteryMap({
     if (!editingTombe) return;
     setActionBusy(true);
     try {
-      const res = await authFetch(`/api/admin/tombes/${editingTombe.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          nom: editNom,
-          prenom: editPrenom,
-          dateNaissance: editNaissance || null,
-          dateDeces: editDeces || null,
-          carre: editCarre,
-          regionCarre: editRegion,
-          latitude: Number(editLat),
-          longitude: Number(editLng),
-          notes: editNotes || null,
-          statut: editStatut,
-        }),
+      await adminPatchTombe(editingTombe.id, {
+        nom: editNom,
+        prenom: editPrenom,
+        dateNaissance: editNaissance || null,
+        dateDeces: editDeces || null,
+        carre: editCarre,
+        regionCarre: editRegion,
+        latitude: Number(editLat),
+        longitude: Number(editLng),
+        notes: editNotes || null,
+        statut: editStatut,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Enregistrement impossible.');
       setEditingTombe(null);
       onDataMutated();
       onNotify('Modifications enregistrées depuis la carte.');

@@ -18,6 +18,7 @@ import {
 import { phoneticMatches } from '../lib/phonetic.ts';
 import { LocationPickerMap } from './LocationPickerMap.tsx';
 import { enqueueOfflineContribution } from '../lib/offlineQueue.ts';
+import { createPublicTombe, fetchPublicTombes } from '../lib/phpApi.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import {
   BilingualIdentityFields,
@@ -121,12 +122,7 @@ export function ContributeForm({
 
     const checkNearbyDuplicates = async () => {
       try {
-        const res = await fetch(`/api/tombes?nom=${encodeURIComponent(cleanNom)}`, {
-          signal: controller.signal,
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        const rows: Tombe[] = data.tombes ?? [];
+        const rows = await fetchPublicTombes({ nom: cleanNom });
 
         let found: { nom: string; prenom: string; carre: string; distanceMeters: number } | null = null;
         for (const item of rows) {
@@ -339,20 +335,8 @@ export function ContributeForm({
     }
 
     try {
-      const res = await fetch('/api/tombes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Impossible d’enregistrer cette fiche.');
-      }
-
-      const saved: Tombe = data.tombe;
-      const mode: ContributionResultMode = data.mode ?? 'pending_new_validation';
-      setCreatedResult({ tombe: saved, mode });
+      const { item: saved, mode } = await createPublicTombe(payload);
+      setCreatedResult({ tombe: saved, mode: mode as ContributionResultMode });
       onSuccess(saved);
     } catch (err: unknown) {
       if (!navigator.onLine || err instanceof TypeError) {
