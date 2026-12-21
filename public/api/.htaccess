@@ -1,5 +1,5 @@
-# Bloque l'accès HTTP direct à config.php
-<Files "config.php">
+# Bloque l'accès HTTP direct à config.php et config.local.php
+<FilesMatch "^config(\.local)?\.php$">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>
@@ -7,7 +7,7 @@
         Order allow,deny
         Deny from all
     </IfModule>
-</Files>
+</FilesMatch>
 
 # Transmet l'en-tête Authorization (Bearer) à PHP-FPM / FastCGI sous Plesk
 <IfModule mod_rewrite.c>

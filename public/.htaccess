@@ -4,6 +4,15 @@
     RewriteEngine On
     RewriteBase /
 
+    # Forcer HTTPS et www.geocimetiere.org (à décommenter après propagation DNS + certificat SSL)
+    # RewriteCond %{HTTP_HOST} ^(www\.)?geocimetiere\.org$ [NC]
+    # RewriteCond %{HTTPS} !=on [OR]
+    # RewriteCond %{HTTP_HOST} !^www\.geocimetiere\.org$ [NC]
+    # RewriteRule ^ https://www.geocimetiere.org%{REQUEST_URI} [R=301,L]
+
+    # Bloquer tout accès accidentel à d'éventuelles pièces jointes privées
+    RewriteRule ^assets/aistudio(/|$) - [F,L]
+
     # Transmettre l'en-tête Authorization Bearer à PHP
     RewriteCond %{HTTP:Authorization} .
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]

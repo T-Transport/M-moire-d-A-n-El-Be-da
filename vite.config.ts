@@ -7,6 +7,8 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    base: '/',
+    publicDir: 'public',
     plugins: [
       react(),
       tailwindcss(),
@@ -137,6 +139,11 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
+          // Exclut les pièces jointes privées de discussion du build déployable dans /httpdocs
+          const distAttachments = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(distAttachments)) {
+            fs.rmSync(distAttachments, { recursive: true, force: true });
+          }
         },
       },
     ],
@@ -146,6 +153,10 @@ export default defineConfig(() => {
       },
     },
     build: {
+      outDir: 'dist',
+      emptyOutDir: true,
+      assetsDir: 'assets',
+      copyPublicDir: true,
       rollupOptions: {
         output: {
           manualChunks(id) {
@@ -157,6 +168,8 @@ export default defineConfig(() => {
       },
     },
     server: {
+      port: 3000,
+      host: '0.0.0.0',
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

@@ -1,0 +1,47 @@
+# Exemple de directives Nginx supplémentaires (Plesk > Paramètres Apache & Nginx)
+# Déployez le contenu de `dist/` dans `/httpdocs`.
+
+# Bloquer l'accès direct à config.php et config.local.php
+location ~* ^/api/config(\.local)?\.php$ {
+    deny all;
+    return 403;
+}
+
+# Bloquer tout dossier de pièces jointes privées éventuelles
+location ^~ /assets/aistudio/ {
+    deny all;
+    return 403;
+}
+
+# Interdire l'exécution de scripts PHP dans /uploads/
+location ~* ^/uploads/.*\.(php|phtml|phar|pl|py|cgi|sh)$ {
+    deny all;
+    return 403;
+}
+
+# Ne jamais réécrire /api/ ni /uploads/ vers index.html
+location ^~ /api/ {
+    try_files $uri =404;
+    location ~ \.php$ {
+        # Socket PHP-FPM 8.2 Plesk pour geocimetiere.org (serveur SSL4)
+        fastcgi_pass unix:/var/www/vhosts/system/geocimetiere.org/php-fpm.sock;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTP_AUTHORIZATION $http_authorization;
+    }
+}
+
+location ^~ /uploads/ {
+    try_files $uri =404;
+    autoindex off;
+}
+
+# Fallback SPA React
+location / {
+    try_files $uri $uri/ /index.html;
+}
+
+# Désactiver le cache agressif du Service Worker et de index.html
+location ~* ^/(sw\.js|registerSW\.js|index\.html)$ {
+    add_header Cache-Control "no-cache, no-store, must-revalidate";
+}

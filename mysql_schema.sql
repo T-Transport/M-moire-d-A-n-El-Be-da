@@ -1,5 +1,6 @@
 -- ============================================================================
 -- Mémoire d'Aïn El Beïda — Schéma MySQL 8 / MariaDB (Plesk phpMyAdmin)
+-- Base cible : geocimet_db (à sélectionner dans phpMyAdmin avant import)
 -- Script idempotent : crée les 10 tables requises et les données de base Oran.
 -- ============================================================================
 

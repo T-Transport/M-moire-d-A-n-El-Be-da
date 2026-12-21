@@ -132,23 +132,8 @@ function base64UrlDecode(string $input): string|false
 // ---------------------------------------------------------------------------
 function getPdo(): PDO
 {
-    static $pdo = null;
-    if ($pdo instanceof PDO) {
-        return $pdo;
-    }
-    $dsn = sprintf(
-        'mysql:host=%s;dbname=%s;charset=%s',
-        DB_HOST,
-        DB_NAME,
-        DB_CHARSET
-    );
     try {
-        $pdo = new PDO($dsn, DB_USER, DB_PASS, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
-        return $pdo;
+        return getDbConnection();
     } catch (PDOException $e) {
         error_log('[API PDO] Connection failed: ' . $e->getMessage());
         respond(500, ['error' => 'Connexion à la base de données MySQL impossible. Vérifiez config.php.']);
