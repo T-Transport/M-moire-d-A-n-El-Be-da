@@ -235,6 +235,17 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
     setForbiddenMessage(null);
     try {
       const meRes = await authFetch(phpActionUrl('me'));
+      const meContentType = (meRes.headers.get('content-type') || '').toLowerCase();
+      if (!meContentType.includes('json')) {
+        setAdminStatus('forbidden');
+        setForbiddenMessage(
+          `L’API PHP (/api/index.php) n’est pas accessible ou renvoie du HTML (HTTP ${meRes.status}). Vérifiez le déploiement de /httpdocs/api/index.php, .htaccess et /api/diagnostic.php sur Plesk.`,
+        );
+        setTombes([]);
+        setDuplicates([]);
+        setMessages([]);
+        return;
+      }
       const meData = await meRes.json().catch(() => ({}));
       if (meRes.status === 403 || meRes.status === 401) {
         setAdminStatus('forbidden');
@@ -250,7 +261,8 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
       if (!meRes.ok) {
         setAdminStatus('forbidden');
         setForbiddenMessage(
-          meData.error || 'Session Google expirée ou invalide. Veuillez vous reconnecter.',
+          meData.error ||
+            `API PHP indisponible ou erreur serveur (HTTP ${meRes.status}). Vérifiez /api/diagnostic.php.`,
         );
         return;
       }
@@ -320,7 +332,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
         nextRunAt: null,
         lastTrigger: null,
         lastStatus: 'ok',
-        lastMessage: 'Mode PHP 8.2 + MySQL actif (aucune mise en veille).',
+        lastMessage: 'Mode PHP 7.4+ / MySQL actif (aucune mise en veille).',
         totalRuns: 0,
         recordsChecked: tombesList.length,
         recordsSynced: tombesList.length,
@@ -355,7 +367,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
     }
   }, [user, loadAdminData]);
 
-  // Periodic refresh replaced Node SSE stream for Plesk PHP 8.2 hosting
+  // Periodic refresh replaced Node SSE stream for Plesk PHP hosting
   useEffect(() => {
     if (adminStatus !== 'authorized') return;
     const interval = window.setInterval(() => {
@@ -622,7 +634,7 @@ export function AdminDashboard({ onDataMutated }: AdminDashboardProps) {
       setTestResult({
         success: diag.success,
         message: diag.success
-          ? `Connexion MySQL (PHP 8.2 PDO) opérationnelle (${duration} ms)`
+          ? `Connexion MySQL (PHP PDO) opérationnelle (${duration} ms)`
           : 'Anomalie détectée lors du diagnostic MySQL',
         details: summary,
       });

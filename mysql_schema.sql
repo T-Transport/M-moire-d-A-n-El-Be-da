@@ -173,7 +173,7 @@ CREATE TABLE IF NOT EXISTS `trashed_tombes` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================================
--- Données initiales (Wilaya d'Oran + 7 cimetières musulmans d'Oran)
+-- Données initiales (58 wilayas + 8 cimetières musulmans d'Oran)
 -- ============================================================================
 INSERT IGNORE INTO `wilayas` (`code`, `nom_fr`, `nom_ar`) VALUES
   ('01', 'Adrar', 'أدرار'),

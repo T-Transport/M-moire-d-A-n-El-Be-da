@@ -59,7 +59,7 @@ export function SystemDiagnosticModal({ isOpen, onClose }: SystemDiagnosticModal
           <div className="flex items-center gap-2">
             <Activity className="w-5 h-5 text-[#FDE047]" aria-hidden="true" />
             <h2 id="diagnostic-modal-title" className="text-sm font-bold tracking-wide">
-              {lang === 'ar' ? 'تشخيص النظام وقاعدة بيانات MySQL' : 'Diagnostic Système & Audit MySQL (PHP 8.2)'}
+              {lang === 'ar' ? 'تشخيص النظام وقاعدة بيانات MySQL' : 'Diagnostic Système & Audit MySQL (PHP 7.4+ PDO)'}
             </h2>
           </div>
           <button

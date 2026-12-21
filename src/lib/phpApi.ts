@@ -22,7 +22,17 @@ import { authFetch } from './firebase.ts';
 import { extractYear, haversineMeters } from './geo.ts';
 import { evaluateTombeSearchMatch, hasArabicScript, normalizeLatin } from './phonetic.ts';
 
-export const PHP_API_BASE = '/api/index.php';
+function resolvePhpApiBase(): string {
+  if (typeof window !== 'undefined') {
+    const tempPrefix = window.location.pathname.match(/^(\/~[^/]+)/)?.[1];
+    if (tempPrefix) {
+      return `${tempPrefix}/api/index.php`;
+    }
+  }
+  return '/api/index.php';
+}
+
+export const PHP_API_BASE = resolvePhpApiBase();
 export const PRIMARY_OWNER_EMAIL = 'fellatarik@gmail.com';
 
 export type PhpTableName =
@@ -61,14 +71,43 @@ export function phpActionUrl(action: string, params: Record<string, string | num
 
 async function parseErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
-    const data = await res.json();
-    if (data && typeof data.error === 'string' && data.error.trim()) {
-      return data.error;
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.toLowerCase().includes('json')) {
+      const data = await res.json();
+      if (data && typeof data.error === 'string' && data.error.trim()) {
+        return data.error;
+      }
     }
   } catch {
     // ignore non-JSON body
   }
   return fallback;
+}
+
+async function parseJsonResponse<T>(res: Response, fallbackError: string): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('json')) {
+    let detail = 'Réponse non-JSON de l’API PHP — vérifiez /api/index.php et .htaccess.';
+    try {
+      const raw = (await res.text()).trim();
+      const lower = raw.toLowerCase();
+      if (lower.startsWith('<!doctype html') || lower.startsWith('<html')) {
+        detail =
+          'L’API PHP (/api/index.php) a renvoyé une page HTML (normal dans l’aperçu sans PHP ; sur Plesk, vérifiez que /httpdocs/api/index.php et .htaccess sont déployés).';
+      } else if (raw) {
+        const snippet = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+        detail = `Réponse non-JSON (HTTP ${res.status}) : ${snippet}`;
+      }
+    } catch {
+      // keep default detail
+    }
+    throw new Error(`${fallbackError} (${detail})`);
+  }
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new Error(`${fallbackError} (Réponse JSON invalide).`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +358,11 @@ export async function maybeUploadPhotoUrl(photoUrl: string | null | undefined): 
     try {
       return await uploadImageToPhp(file);
     } catch {
-      return photoUrl;
+      // Avoid MySQL TEXT column overflow (65 535 bytes) if /uploads/ is unavailable
+      if (photoUrl.length <= 60_000) {
+        return photoUrl;
+      }
+      return null;
     }
   }
   return photoUrl;
@@ -330,22 +373,29 @@ export async function maybeUploadPhotoUrl(photoUrl: string | null | undefined): 
 // ---------------------------------------------------------------------------
 
 export async function fetchWilayas(): Promise<Array<{ code: string; nom_fr: string; nom_ar: string }>> {
-  const res = await fetch(phpTableUrl('wilayas', { limit: 100, order: 'code.asc' }));
-  if (!res.ok) return [];
-  const rows = (await res.json()) as Array<Record<string, unknown>>;
-  if (!Array.isArray(rows)) return [];
-  return rows.map((r) => ({
-    code: String(r.code ?? ''),
-    nom_fr: String(r.nom_fr ?? ''),
-    nom_ar: String(r.nom_ar ?? ''),
-  }));
+  try {
+    const res = await fetch(phpTableUrl('wilayas', { limit: 100, order: 'code.asc' }));
+    if (!res.ok) return [];
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('json')) return [];
+    const rows = (await res.json()) as Array<Record<string, unknown>>;
+    if (!Array.isArray(rows)) return [];
+    return rows.map((r) => ({
+      code: String(r.code ?? ''),
+      nom_fr: String(r.nom_fr ?? ''),
+      nom_ar: String(r.nom_ar ?? ''),
+    }));
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchCemeteries(): Promise<CemeteryVisibilityItem[]> {
   let dbRows: Array<Record<string, unknown>> = [];
   try {
     const res = await fetch(phpTableUrl('cimetieres', { limit: 200 }));
-    if (res.ok) {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.ok && contentType.includes('json')) {
       const json = await res.json();
       if (Array.isArray(json)) dbRows = json;
     }
@@ -410,7 +460,8 @@ export async function fetchLandmarksAndAlleys(): Promise<{
   landmarksCount?: number;
 }> {
   const res = await fetch(phpTableUrl('landmarks', { limit: 500 }));
-  if (!res.ok) {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!res.ok || !contentType.includes('json')) {
     return { landmarks: CEMETERY_LANDMARKS, alleys: CEMETERY_ALLEYS };
   }
   const rows = (await res.json()) as Array<Record<string, unknown>>;
@@ -465,7 +516,10 @@ export async function fetchPublicTombes(filters: {
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, 'Impossible de charger les fiches.'));
   }
-  const rows = (await res.json()) as Array<Record<string, unknown>>;
+  const rows = await parseJsonResponse<Array<Record<string, unknown>>>(
+    res,
+    'Impossible de charger les fiches.',
+  );
   if (!Array.isArray(rows)) return [];
   let items = rows.map(mapRowToTombe);
 
@@ -610,7 +664,7 @@ export async function fetchDiagnostic(): Promise<SystemDiagnosticResult> {
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, 'Diagnostic API PHP indisponible.'));
   }
-  return (await res.json()) as SystemDiagnosticResult;
+  return parseJsonResponse<SystemDiagnosticResult>(res, 'Diagnostic API PHP indisponible.');
 }
 
 // ---------------------------------------------------------------------------
@@ -647,7 +701,10 @@ export async function adminFetchTombes(): Promise<Tombe[]> {
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, 'Erreur de chargement des tombes.'));
   }
-  const rows = (await res.json()) as Array<Record<string, unknown>>;
+  const rows = await parseJsonResponse<Array<Record<string, unknown>>>(
+    res,
+    'Erreur de chargement des tombes.',
+  );
   return Array.isArray(rows) ? rows.map(mapRowToTombe) : [];
 }
 
