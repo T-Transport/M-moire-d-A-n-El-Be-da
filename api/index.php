@@ -1,6 +1,6 @@
 <?php
 /**
- * API REST PDO (PHP 7.4+ / 8.x + MySQL) — Mémoire d'Aïn El Beïda
+ * API REST PDO (PHP 8.2 + MySQL) — Mémoire d'Aïn El Beïda
  *
  * Points d'entrée :
  *   - GET    /api/index.php?table=<nom>&<filtres>&limit=..&offset=..&order=col.asc|desc
@@ -13,30 +13,6 @@
  *   - GET    /api/index.php?action=me                (profil administrateur vérifié)
  */
 declare(strict_types=1);
-
-// Garantit une réponse JSON propre même si display_errors est activé sur Plesk
-@ini_set('display_errors', '0');
-@ini_set('html_errors', '0');
-error_reporting(E_ALL);
-if (!ob_get_level()) {
-    ob_start();
-}
-
-register_shutdown_function(static function (): void {
-    $err = error_get_last();
-    if ($err !== null && in_array($err['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR], true)) {
-        while (ob_get_level() > 0) {
-            @ob_end_clean();
-        }
-        if (!headers_sent()) {
-            http_response_code(500);
-            header('Content-Type: application/json; charset=utf-8');
-        }
-        echo json_encode([
-            'error' => 'Erreur interne PHP lors du traitement de la requête.',
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    }
-});
 
 require_once __DIR__ . '/config.php';
 
@@ -78,34 +54,9 @@ if ($method === 'OPTIONS') {
 // ---------------------------------------------------------------------------
 // 2. Utilitaires JSON, UUID & erreurs propres
 // ---------------------------------------------------------------------------
-function strContains(string $haystack, string $needle): bool
+function respond(int $status, mixed $payload): never
 {
-    if ($needle === '') {
-        return true;
-    }
-    return strpos($haystack, $needle) !== false;
-}
-
-function strStartsWith(string $haystack, string $needle): bool
-{
-    if ($needle === '') {
-        return true;
-    }
-    return strncmp($haystack, $needle, strlen($needle)) === 0;
-}
-
-/**
- * @param mixed $payload
- */
-function respond(int $status, $payload): void
-{
-    while (ob_get_level() > 0) {
-        @ob_end_clean();
-    }
-    if (!headers_sent()) {
-        http_response_code($status);
-        header('Content-Type: application/json; charset=utf-8');
-    }
+    http_response_code($status);
     echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
@@ -121,7 +72,7 @@ function generateUuidV4(): string
 function getJsonBody(): array
 {
     $contentType = strtolower($_SERVER['CONTENT_TYPE'] ?? '');
-    if (strContains($contentType, 'application/json')) {
+    if (str_contains($contentType, 'application/json')) {
         $raw = file_get_contents('php://input');
         if ($raw === false || trim($raw) === '') {
             return [];
@@ -167,10 +118,7 @@ function getBearerToken(): ?string
     return null;
 }
 
-/**
- * @return string|false
- */
-function base64UrlDecode(string $input)
+function base64UrlDecode(string $input): string|false
 {
     $remainder = strlen($input) % 4;
     if ($remainder) {
@@ -197,50 +145,23 @@ function getPdo(): PDO
 // ---------------------------------------------------------------------------
 function fetchGooglePublicCerts(): array
 {
-    $cacheFile = @sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'firebase_securetoken_certs.json';
-    if (@is_file($cacheFile) && (time() - (int)@filemtime($cacheFile)) < 3600) {
-        $cached = json_decode((string)@file_get_contents($cacheFile), true);
+    $cacheFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'firebase_securetoken_certs.json';
+    if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < 3600) {
+        $cached = json_decode((string)file_get_contents($cacheFile), true);
         if (is_array($cached) && !empty($cached)) {
             return $cached;
         }
     }
 
     $url = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-    $raw = false;
-
-    if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        if ($ch !== false) {
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 5);
-            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
-            $res = curl_exec($ch);
-            $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            if (PHP_VERSION_ID < 80000 && is_resource($ch)) {
-                curl_close($ch);
-            }
-            if (is_string($res) && $httpCode === 200 && $res !== '') {
-                $raw = $res;
-            }
-        }
-    }
-
-    if ($raw === false && filter_var(ini_get('allow_url_fopen'), FILTER_VALIDATE_BOOLEAN)) {
-        $ctx = stream_context_create([
-            'http' => [
-                'method' => 'GET',
-                'timeout' => 5,
-                'ignore_errors' => true,
-            ],
-        ]);
-        $fetched = @file_get_contents($url, false, $ctx);
-        if ($fetched !== false && $fetched !== '') {
-            $raw = $fetched;
-        }
-    }
-
+    $ctx = stream_context_create([
+        'http' => [
+            'method' => 'GET',
+            'timeout' => 5,
+            'ignore_errors' => true,
+        ],
+    ]);
+    $raw = @file_get_contents($url, false, $ctx);
     if ($raw === false) {
         return [];
     }
@@ -287,9 +208,6 @@ function verifyFirebaseToken(string $jwt): ?array
     }
 
     $verified = openssl_verify($headerB64 . '.' . $payloadB64, $signature, $pubKey, OPENSSL_ALGO_SHA256);
-    if (PHP_VERSION_ID < 80000 && is_resource($pubKey)) {
-        openssl_free_key($pubKey);
-    }
     if ($verified !== 1) {
         return null;
     }
@@ -656,29 +574,19 @@ const TABLE_SCHEMAS = [
     ],
 ];
 
-/**
- * @param mixed $value
- * @return mixed
- */
-function castInputValue($value, string $type)
+function castInputValue(mixed $value, string $type): mixed
 {
     if ($value === null) {
         return null;
     }
-    switch ($type) {
-        case 'int':
-            return is_numeric($value) ? (int)$value : null;
-        case 'float':
-            return is_numeric($value) ? (float)$value : null;
-        case 'bool':
-            return filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ? 1 : 0;
-        case 'json':
-            return is_string($value) ? $value : json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        case 'datetime':
-            return is_string($value) ? gmdate('Y-m-d H:i:s', strtotime($value) ?: time()) : gmdate('Y-m-d H:i:s');
-        default:
-            return is_scalar($value) ? trim((string)$value) : json_encode($value, JSON_UNESCAPED_UNICODE);
-    }
+    return match ($type) {
+        'int' => is_numeric($value) ? (int)$value : null,
+        'float' => is_numeric($value) ? (float)$value : null,
+        'bool' => filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ? 1 : 0,
+        'json' => is_string($value) ? $value : json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        'datetime' => is_string($value) ? date('Y-m-d H:i:s', strtotime($value) ?: time()) : date('Y-m-d H:i:s'),
+        default => is_scalar($value) ? trim((string)$value) : json_encode($value, JSON_UNESCAPED_UNICODE),
+    };
 }
 
 function formatOutputRow(array $row, array $schema): array
@@ -688,28 +596,13 @@ function formatOutputRow(array $row, array $schema): array
         if ($val === null || !isset($columns[$col])) {
             continue;
         }
-        switch ($columns[$col]) {
-            case 'int':
-                $row[$col] = (int)$val;
-                break;
-            case 'float':
-                $row[$col] = (float)$val;
-                break;
-            case 'bool':
-                $row[$col] = ((int)$val) === 1;
-                break;
-            case 'json':
-                if (is_string($val)) {
-                    $decoded = json_decode($val, true);
-                    $row[$col] = json_last_error() === JSON_ERROR_NONE ? $decoded : $val;
-                } else {
-                    $row[$col] = $val;
-                }
-                break;
-            default:
-                $row[$col] = $val;
-                break;
-        }
+        $row[$col] = match ($columns[$col]) {
+            'int' => (int)$val,
+            'float' => (float)$val,
+            'bool' => ((int)$val) === 1,
+            'json' => is_string($val) ? (json_decode($val, true) ?? $val) : $val,
+            default => $val,
+        };
     }
     return $row;
 }
@@ -745,126 +638,71 @@ if ($action === 'diagnostic') {
     $steps = [];
     $allOk = true;
 
-    // 1. Environnement PHP & extensions requises
-    $requiredExts = ['pdo_mysql', 'json', 'openssl', 'fileinfo'];
-    $missingExts = [];
-    foreach ($requiredExts as $ext) {
-        if (!extension_loaded($ext)) {
-            $missingExts[] = $ext;
-        }
-    }
-    $httpClientOk = function_exists('curl_init') || filter_var(ini_get('allow_url_fopen'), FILTER_VALIDATE_BOOLEAN);
-    $phpOk = empty($missingExts) && $httpClientOk;
-    if (!$phpOk) {
-        $allOk = false;
-    }
-    $phpDetail = 'PHP ' . PHP_VERSION;
-    if (!empty($missingExts)) {
-        $phpDetail .= ' — Extensions manquantes : ' . implode(', ', $missingExts);
-    } elseif (!$httpClientOk) {
-        $phpDetail .= ' — Activez cURL ou allow_url_fopen pour la vérification Firebase Admin.';
-    } else {
-        $phpDetail .= ' — pdo_mysql, json, openssl, fileinfo' . (function_exists('curl_init') ? ' et cURL' : '') . ' actifs.';
-    }
-    $steps[] = [
-        'name' => 'Environnement PHP & extensions',
-        'passed' => $phpOk,
-        'detail' => $phpDetail,
-        'latencyMs' => 0,
-    ];
-
-    // 2. Vérification de la présence des identifiants MySQL (sans exposer les valeurs)
-    $credsConfigured = DB_USER !== '' && DB_USER !== 'VOTRE_UTILISATEUR_MYSQL' && DB_PASS !== '' && DB_PASS !== 'VOTRE_MOT_DE_PASSE_MYSQL';
-    if (!$credsConfigured) {
-        $allOk = false;
+    $t0 = microtime(true);
+    try {
+        $pdo = getPdo();
+        $pdo->query('SELECT 1');
         $steps[] = [
-            'name' => 'Identifiants MySQL',
-            'passed' => false,
-            'detail' => 'Créez /geocimet_secrets.php (recommandé) ou /httpdocs/api/config.local.php avec DB_USER et DB_PASS pour la base "' . DB_NAME . '".',
-            'latencyMs' => 0,
+            'name' => 'Connexion MySQL (PDO)',
+            'passed' => true,
+            'detail' => 'Base "' . DB_NAME . '" accessible sur ' . DB_HOST . '.',
+            'latencyMs' => (int)round((microtime(true) - $t0) * 1000),
         ];
-    } else {
-        $t0 = microtime(true);
-        try {
-            $pdo = getDbConnection();
-            $pdo->query('SELECT 1');
-            $steps[] = [
-                'name' => 'Connexion MySQL (PDO)',
-                'passed' => true,
-                'detail' => 'Base "' . DB_NAME . '" accessible sur ' . DB_HOST . '.',
-                'latencyMs' => (int)round((microtime(true) - $t0) * 1000),
-            ];
 
-            $t1 = microtime(true);
-            $missing = [];
-            $existingStmt = $pdo->query('SHOW TABLES');
-            $existingTables = array_map('strtolower', $existingStmt->fetchAll(PDO::FETCH_COLUMN));
-            foreach (array_keys(TABLE_SCHEMAS) as $tbl) {
-                if (!in_array(strtolower($tbl), $existingTables, true)) {
-                    $missing[] = $tbl;
-                }
+        $t1 = microtime(true);
+        $missing = [];
+        $existingStmt = $pdo->query('SHOW TABLES');
+        $existingTables = array_map('strtolower', $existingStmt->fetchAll(PDO::FETCH_COLUMN));
+        foreach (array_keys(TABLE_SCHEMAS) as $tbl) {
+            if (!in_array(strtolower($tbl), $existingTables, true)) {
+                $missing[] = $tbl;
             }
-            $tablesOk = empty($missing);
-            if (!$tablesOk) {
-                $allOk = false;
-            }
-            $steps[] = [
-                'name' => 'Vérification des 10 tables MySQL',
-                'passed' => $tablesOk,
-                'detail' => $tablesOk
-                    ? 'Toutes les tables requises sont présentes (' . count(TABLE_SCHEMAS) . '/10).'
-                    : 'Importez mysql_schema.sql — tables manquantes : ' . implode(', ', $missing),
-                'latencyMs' => (int)round((microtime(true) - $t1) * 1000),
-            ];
-
-            $t2 = microtime(true);
-            $hasTombes = in_array('tombes', $existingTables, true);
-            $hasCimetieres = in_array('cimetieres', $existingTables, true);
-            if ($hasTombes && $hasCimetieres) {
-                $count = (int)$pdo->query('SELECT COUNT(*) FROM `tombes`')->fetchColumn();
-                $cimetieresCount = (int)$pdo->query('SELECT COUNT(*) FROM `cimetieres`')->fetchColumn();
-                $steps[] = [
-                    'name' => 'Lecture des données (tombes & cimetières)',
-                    'passed' => true,
-                    'detail' => $count . ' fiche(s) de sépulture et ' . $cimetieresCount . ' cimetière(s) enregistrés.',
-                    'latencyMs' => (int)round((microtime(true) - $t2) * 1000),
-                ];
-            } else {
-                $steps[] = [
-                    'name' => 'Lecture des données (tombes & cimetières)',
-                    'passed' => false,
-                    'detail' => 'En attente de l’import de mysql_schema.sql dans phpMyAdmin.',
-                    'latencyMs' => (int)round((microtime(true) - $t2) * 1000),
-                ];
-            }
-        } catch (Throwable $e) {
-            $allOk = false;
-            error_log('[API Diagnostic] ' . $e->getMessage());
-            $steps[] = [
-                'name' => 'Connexion MySQL (PDO)',
-                'passed' => false,
-                'detail' => 'Échec PDO sur "' . DB_NAME . '" (' . DB_HOST . '). Vérifiez DB_USER, DB_PASS et les privilèges MySQL.',
-                'latencyMs' => (int)round((microtime(true) - $t0) * 1000),
-            ];
         }
-    }
+        $tablesOk = empty($missing);
+        if (!$tablesOk) {
+            $allOk = false;
+        }
+        $steps[] = [
+            'name' => 'Vérification des 10 tables MySQL',
+            'passed' => $tablesOk,
+            'detail' => $tablesOk
+                ? 'Toutes les tables requises sont présentes (' . count(TABLE_SCHEMAS) . '/10).'
+                : 'Tables manquantes : ' . implode(', ', $missing),
+            'latencyMs' => (int)round((microtime(true) - $t1) * 1000),
+        ];
 
-    $t3 = microtime(true);
-    $uploadsReady = is_dir(UPLOADS_DIR) && is_writable(UPLOADS_DIR);
-    if (!$uploadsReady && !is_dir(UPLOADS_DIR)) {
-        $uploadsReady = @mkdir(UPLOADS_DIR, 0755, true) && is_writable(UPLOADS_DIR);
-    }
-    if (!$uploadsReady) {
+        $t2 = microtime(true);
+        $count = (int)$pdo->query('SELECT COUNT(*) FROM `tombes`')->fetchColumn();
+        $cimetieresCount = (int)$pdo->query('SELECT COUNT(*) FROM `cimetieres`')->fetchColumn();
+        $steps[] = [
+            'name' => 'Lecture des données (tombes & cimetières)',
+            'passed' => true,
+            'detail' => $count . ' fiche(s) de sépulture et ' . $cimetieresCount . ' cimetière(s) enregistrés.',
+            'latencyMs' => (int)round((microtime(true) - $t2) * 1000),
+        ];
+
+        $t3 = microtime(true);
+        $uploadsReady = is_dir(UPLOADS_DIR) && is_writable(UPLOADS_DIR);
+        if (!$uploadsReady && !is_dir(UPLOADS_DIR)) {
+            $uploadsReady = @mkdir(UPLOADS_DIR, 0755, true) && is_writable(UPLOADS_DIR);
+        }
+        $steps[] = [
+            'name' => 'Dossier d’images (/uploads/)',
+            'passed' => $uploadsReady,
+            'detail' => $uploadsReady
+                ? 'Accessible en écriture.'
+                : 'Dossier /uploads/ absent ou non inscriptible (chmod 755).',
+            'latencyMs' => (int)round((microtime(true) - $t3) * 1000),
+        ];
+    } catch (Throwable $e) {
         $allOk = false;
+        error_log('[API Diagnostic] ' . $e->getMessage());
+        $steps[] = [
+            'name' => 'Diagnostic MySQL',
+            'passed' => false,
+            'detail' => 'Erreur lors du test PDO. Vérifiez config.php et mysql_schema.sql.',
+        ];
     }
-    $steps[] = [
-        'name' => 'Dossier d’images (/uploads/)',
-        'passed' => $uploadsReady,
-        'detail' => $uploadsReady
-            ? 'Accessible en écriture.'
-            : 'Dossier /uploads/ absent ou non inscriptible (chmod 755).',
-        'latencyMs' => (int)round((microtime(true) - $t3) * 1000),
-    ];
 
     respond(200, [
         'success' => $allOk,
@@ -914,28 +752,28 @@ try {
                 $colType = $columns[$key];
                 $colSql = '`' . $key . '`';
 
-                if (strStartsWith($val, 'ilike.')) {
+                if (str_starts_with($val, 'ilike.')) {
                     $needle = str_replace('*', '%', substr($val, 6));
-                    if (!strContains($needle, '%')) {
+                    if (!str_contains($needle, '%')) {
                         $needle = '%' . $needle . '%';
                     }
                     $paramKey = ':p_' . count($params);
                     $where[] = $colSql . ' LIKE ' . $paramKey;
                     $params[$paramKey] = $needle;
-                } elseif (strStartsWith($val, 'neq.')) {
+                } elseif (str_starts_with($val, 'neq.')) {
                     $paramKey = ':p_' . count($params);
                     $where[] = $colSql . ' != ' . $paramKey;
                     $params[$paramKey] = castInputValue(substr($val, 4), $colType);
-                } elseif (strStartsWith($val, 'gte.')) {
+                } elseif (str_starts_with($val, 'gte.')) {
                     $paramKey = ':p_' . count($params);
                     $where[] = $colSql . ' >= ' . $paramKey;
                     $params[$paramKey] = castInputValue(substr($val, 4), $colType);
-                } elseif (strStartsWith($val, 'lte.')) {
+                } elseif (str_starts_with($val, 'lte.')) {
                     $paramKey = ':p_' . count($params);
                     $where[] = $colSql . ' <= ' . $paramKey;
                     $params[$paramKey] = castInputValue(substr($val, 4), $colType);
                 } else {
-                    $cleanVal = strStartsWith($val, 'eq.') ? substr($val, 3) : $val;
+                    $cleanVal = str_starts_with($val, 'eq.') ? substr($val, 3) : $val;
                     $paramKey = ':p_' . count($params);
                     $where[] = $colSql . ' = ' . $paramKey;
                     $params[$paramKey] = castInputValue($cleanVal, $colType);
@@ -991,9 +829,7 @@ try {
             $stmt = $pdo->prepare($sql);
             $stmt->execute($params);
             $rows = $stmt->fetchAll();
-            $formatted = array_map(static function (array $r) use ($schema): array {
-                return formatOutputRow($r, $schema);
-            }, $rows);
+            $formatted = array_map(static fn(array $r) => formatOutputRow($r, $schema), $rows);
 
             respond(200, $formatted);
         }
