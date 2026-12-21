@@ -1,11 +1,14 @@
-name: Build et Deploiement Plesk ICOSNET
+name: Build et Publication Branche Production
 
 on:
   push:
     branches: [ "main" ]
 
+permissions:
+  contents: write
+
 jobs:
-  build-and-deploy:
+  build-and-publish:
     runs-on: ubuntu-latest
     steps:
       - name: Recuperer le code
@@ -21,13 +24,9 @@ jobs:
           npm install --legacy-peer-deps
           npm run build
 
-      - name: Envoyer dist/ vers Plesk ICOSNET
-        uses: appleboy/scp-action@v0.1.7
+      - name: Publier dist/ sur la branche production
+        uses: peaceiris/actions-gh-pages@v4
         with:
-          host: 197.140.11.9
-          username: geocimet
-          password: ${{ secrets.FTP_PASSWORD }}
-          port: 22
-          source: "dist/*"
-          target: "/httpdocs/"
-          strip_components: 1
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./dist
+          publish_branch: production
