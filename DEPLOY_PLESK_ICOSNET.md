@@ -29,7 +29,7 @@ Ce guide rassemble tous les paramètres de votre hébergement Icosnet (**sans au
 ### Étape A — Sécurité préalable
 1. Connectez-vous à `https://ssl4.icosnethosting.com:8443/` avec l'identifiant `geocimet`.
 2. **Renouvelez immédiatement le mot de passe** du panneau Plesk/FTP car il est apparu dans une capture d'écran.
-3. Vérifiez que la version PHP du domaine `geocimetiere.org` est **PHP 8.2** ou supérieure (`Plesk > PHP`).
+3. Vérifiez que la version PHP du domaine `geocimetiere.org` est **PHP 7.4.33** ou supérieure (compatible PHP 7.4 et PHP 8.x, `Plesk > PHP`).
 
 ### Étape B — Créer la base MySQL `geocimet_db`
 1. Allez dans **Plesk > Bases de données > Ajouter une base de données**.
