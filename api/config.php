@@ -1,6 +1,6 @@
 <?php
 /**
- * Configuration de la base de données MySQL et de la sécurité API (Plesk PHP 8.2+).
+ * Configuration de la base de données MySQL et de la sécurité API (Plesk PHP 7.4+ / 8.x).
  *
  * IMPORTANT :
  * - Base préconfigurée pour `geocimet_db` sur `localhost` (Plesk Icosnet — SSL4 / geocimetiere.org).
@@ -20,12 +20,12 @@ if (in_array(basename($_SERVER['SCRIPT_FILENAME'] ?? ''), ['config.php', 'config
     exit;
 }
 
-// Charge un fichier de secrets externe à /httpdocs si présent, sinon config.local.php
+// Charge un fichier de secrets externe à /httpdocs si accessible (compatible open_basedir Plesk), sinon config.local.php
 $privateConfigPath = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'geocimet_secrets.php';
 $localConfigPath = __DIR__ . DIRECTORY_SEPARATOR . 'config.local.php';
-if (is_file($privateConfigPath)) {
+if (@is_file($privateConfigPath)) {
     require_once $privateConfigPath;
-} elseif (is_file($localConfigPath)) {
+} elseif (@is_file($localConfigPath)) {
     require_once $localConfigPath;
 }
 
